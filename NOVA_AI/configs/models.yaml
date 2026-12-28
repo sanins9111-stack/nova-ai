@@ -1,0 +1,9 @@
+# Match these model tags to the output of: ollama list
+ollama:
+  base_url: "http://127.0.0.1:11434"
+  timeout_seconds: 240
+  keep_alive: "2m"
+  unload_on_shutdown: true
+roles:
+  planner: "qwen3.5:9b"
+  executor: "qwen3-coder:30b"
