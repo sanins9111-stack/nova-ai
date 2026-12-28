@@ -1,0 +1,23 @@
+# Default-deny. A capability must be granted here and declared by the plugin.
+capabilities:
+  filesystem.read:
+    allowed: false
+    require_confirmation: true
+  filesystem.write:
+    allowed: false
+    require_confirmation: true
+  process.execute:
+    allowed: false
+    require_confirmation: true
+  network.access:
+    allowed: false
+    require_confirmation: true
+  desktop.control:
+    allowed: false
+    require_confirmation: true
+  browser.control:
+    allowed: false
+    require_confirmation: true
+  github.access:
+    allowed: false
+    require_confirmation: true
