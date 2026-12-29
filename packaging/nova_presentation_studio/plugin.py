@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from bridge import MCPBridge
+from .bridge import MCPBridge
 from interfaces.plugin_interface import PluginContext, ToolDefinition
 
 
