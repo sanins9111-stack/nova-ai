@@ -521,6 +521,21 @@ def mcp_test_server(server_id: str):
         raise HTTPException(400, str(exc)) from exc
 
 
+
+@app.patch("/api/mcp/servers/{server_id}/enabled")
+async def mcp_set_enabled(server_id: str, request: Request):
+    try:
+        payload = await request.json()
+        if not isinstance(payload, dict) or not isinstance(payload.get("enabled"), bool):
+            raise HTTPException(400, "enabled must be a boolean.")
+        result = _mcp_server_manager().set_enabled(server_id, payload["enabled"])
+        return {"server": result, "tools": runtime["registry"].describe_tools()}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
 @app.patch("/api/mcp/servers/{server_id}/autostart")
 async def mcp_set_autostart(server_id: str, request: Request):
     try:
