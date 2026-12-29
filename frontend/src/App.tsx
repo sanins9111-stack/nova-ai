@@ -46,7 +46,21 @@ export default function App() {
   const [mcpServers, setMcpServers] = useState<any[]>([]);
   const [mcpBusy, setMcpBusy] = useState(false);
   const [mcpRuntime, setMcpRuntime] = useState<any>({});
-  const [mcpJsonConfig, setMcpJsonConfig] = useState(`{\n  \"mcpServers\": {\n    \"local-python-server\": {\n      \"name\": \"Local Python MCP\",\n      \"transport\": \"stdio\",\n      \"runtime\": \"python\",\n      \"command\": \"python\",\n      \"args\": [\"server.py\"],\n      \"cwd\": \"C:/path/to/server\",\n      \"permissions\": [],\n      \"timeout_seconds\": 30,\n      \"autostart\": false\n    }\n  }\n}`);
+  const [mcpJsonConfig, setMcpJsonConfig] = useState(`{
+  "mcpServers": {
+    "local-python-server": {
+      "name": "Local Python MCP",
+      "transport": "stdio",
+      "runtime": "python",
+      "command": "python",
+      "args": ["server.py"],
+      "cwd": "C:/path/to/server",
+      "permissions": [],
+      "timeout_seconds": 30,
+      "autostart": false
+    }
+  }
+}`);
   const [mcpLogs, setMcpLogs] = useState<Record<string, string[]>>({});
   const [mcpProjectReview, setMcpProjectReview] = useState<any | null>(null);
   const [mcpProjectConfig, setMcpProjectConfig] = useState("{}");
