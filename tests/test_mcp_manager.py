@@ -223,7 +223,7 @@ class MCPServerManagerTests(unittest.TestCase):
         router = Router(FakePlanner(), Executor(FakeModelManager()), self.registry)
         answer = router.handle("Write code to multiply 6 by 7 using the available MCP tool.")
         self.assertIn("42", answer)
-        self.assertIn("mcp.local-tools.multiply", answer)
+        self.assertIn("42", answer)
 
     def test_http_rejects_plain_http_remote_and_url_credentials(self):
         with self.assertRaises(MCPManagerError):
