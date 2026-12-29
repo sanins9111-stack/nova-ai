@@ -4,7 +4,7 @@ import {
   Activity, Archive, ArrowUp, Code2, Copy, FilePlus2, Globe2, Menu,
   MessageSquare, Moon, MoreHorizontal, PanelLeftClose, Plus, RefreshCw,
   Search, Settings, Shield, SlidersHorizontal, Sparkles, Square, Sun,
-  Trash2, Workflow, Zap, Check, ChevronDown, Pencil,
+  Trash2, Workflow, Zap, Check, ChevronDown, Pencil, Network, Server, Terminal,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -23,7 +23,7 @@ type Message = {
 };
 type BackendConfig = { baseUrl: string; token: string };
 type PermissionRequest = { id: string; tool_id: string; permission: string; reason: string };
-type Page = "chat" | "models" | "memory" | "plugins" | "settings" | "logs";
+type Page = "chat" | "models" | "memory" | "plugins" | "mcp" | "settings" | "logs";
 
 const DEV_API = import.meta.env.VITE_API_URL || "http://127.0.0.1:8765";
 
@@ -42,6 +42,28 @@ export default function App() {
   const [pluginTools, setPluginTools] = useState<any[]>([]);
   const [pluginCapabilities, setPluginCapabilities] = useState<Record<string, any>>({});
   const [pluginBusy, setPluginBusy] = useState(false);
+ 
+  const [mcpServers, setMcpServers] = useState<any[]>([]);
+  const [mcpBusy, setMcpBusy] = useState(false);
+  const [mcpRuntime, setMcpRuntime] = useState<any>({});
+  const [mcpJsonConfig, setMcpJsonConfig] = useState('{
+  "mcpServers": {
+    "local-python-server": {
+      "name": "Local Python MCP",
+      "transport": "stdio",
+      "runtime": "python",
+      "command": "python",
+      "args": ["server.py"],
+      "cwd": "C:/path/to/server",
+      "permissions": [],
+      "timeout_seconds": 30,
+      "autostart": false
+    }
+  }
+}');
+  const [mcpLogs, setMcpLogs] = useState<Record<string, string[]>>({});
+  const [mcpProjectReview, setMcpProjectReview] = useState<any | null>(null);
+  const [mcpProjectConfig, setMcpProjectConfig] = useState("{}");
   const [search, setSearch] = useState("");
   const [prefs, setPrefs] = useState({ context_messages: 16, num_ctx: 4096, num_predict: 1024, data_dir: "" });
   const [logs, setLogs] = useState<string[]>([]);
@@ -408,7 +430,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!busy) {
+    if (!busy && !mcpBusy) {
       setPermissionRequest(null);
       return;
     }
@@ -429,7 +451,7 @@ export default function App() {
       alive = false;
       window.clearInterval(timer);
     };
-  }, [busy]);
+  }, [busy, mcpBusy]);
 
   useEffect(() => {
     bottom.current?.scrollIntoView({ behavior: "smooth" });
@@ -443,6 +465,8 @@ export default function App() {
         .catch(() => setLogs([]));
     } else if (page === "plugins") {
       void loadPlugins();
+    } else if (page === "mcp") {
+      void loadMcpManager();
     } else if (page === "models") {
       apiFetch("/api/models").then((response) => response.json()).then((data) => {
         setModelList(data.installed || []);
@@ -468,6 +492,7 @@ export default function App() {
     models: "مدیریت مدل‌ها",
     memory: "حافظه",
     plugins: "افزونه‌ها",
+    mcp: "مدیریت MCP",
     settings: "تنظیمات",
     logs: "گزارش‌ها",
   };
@@ -488,6 +513,7 @@ export default function App() {
           <button className={page === "models" ? "nav active" : "nav"} onClick={() => setPage("models")}><Workflow size={17} /> مدیریت مدل‌ها</button>
           <button className={page === "memory" ? "nav active" : "nav"} onClick={() => setPage("memory")}><Archive size={17} /> حافظه NOVA</button>
           <button className={page === "plugins" ? "nav active" : "nav"} onClick={() => setPage("plugins")}><Zap size={17} /> افزونه‌ها</button>
+          <button className={page === "mcp" ? "nav active" : "nav"} onClick={() => setPage("mcp")}><Network size={17} /> مدیریت MCP</button>
           <button className={page === "settings" ? "nav active" : "nav"} onClick={() => setPage("settings")}><SlidersHorizontal size={17} /> تنظیمات</button>
           <button className={page === "logs" ? "nav active" : "nav"} onClick={() => setPage("logs")}><Activity size={17} /> گزارش خطاها</button>
 
