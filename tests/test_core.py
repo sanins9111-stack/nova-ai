@@ -224,7 +224,7 @@ class DynamicPluginLifecycleTests(unittest.TestCase):
         (folder / "helper.py").write_text('DESCRIPTION = "loaded from sibling module"\\n', encoding="utf-8")
         (folder / "main.py").write_text(
             "from interfaces.plugin_interface import ToolDefinition\\n"
-            "import helper\\n"
+            "from . import helper\\n"
             "class P:\\n"
             " def register(self, context):\\n"
             "  context.register_tool(ToolDefinition(id='test.sibling.run', plugin_id=context.plugin_id, description=helper.DESCRIPTION, handler=lambda data, ctx: {'ok': True}))\\n"
@@ -237,7 +237,7 @@ class DynamicPluginLifecycleTests(unittest.TestCase):
         self.assertEqual(tool["description"], "loaded from sibling module")
         self.manager.disable("test.sibling")
         self.assertEqual((folder / "shutdown.marker").read_text(encoding="utf-8"), "stopped")
-        self.assertNotIn(str(folder), __import__("sys").path)
+        module_prefix = "nova_plugin_test_sibling_"\n        self.assertFalse(any(name.startswith(module_prefix) for name in __import__("sys").modules))
 
     def test_presentation_studio_manifest_matches_nova_plugin_contract(self):
         import yaml
