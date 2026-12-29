@@ -153,8 +153,10 @@ jobs:
           }
 
       - name: Build Tauri Windows installer
-        working-directory: frontend
-        run: npm run tauri:build -- --bundles nsis
+        shell: pwsh
+        run: |
+          # Run from the repository root so the Tauri CLI discovers src-tauri/tauri.conf.json.
+          & .\frontend\node_modules\.bin\tauri.cmd build --config src-tauri/tauri.conf.json --bundles nsis
 
       - name: Stage installer
         shell: pwsh
