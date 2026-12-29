@@ -1,0 +1,31 @@
+{
+  "mcpServers": {
+    "chuk-powerpoint": {
+      "name": "Chuk PowerPoint",
+      "description": "Local PowerPoint MCP engine from IBM-Labs/chuk-mcp-pptx",
+      "transport": "stdio",
+      "runtime": "python",
+      "command": "python",
+      "args": ["-m", "chuk_mcp_pptx.server", "stdio"],
+      "cwd": "C:/Users/Example/AppData/Local/NOVA_AI/mcp_manager/sources/chuk-pptx",
+      "env": {
+        "MCP_STDIO": "1",
+        "CHUK_ARTIFACTS_PROVIDER": "filesystem",
+        "CHUK_ARTIFACTS_PATH": "C:/Users/Example/Documents/NOVA-MCP-Artifacts"
+      },
+      "permissions": ["filesystem.read", "filesystem.write"],
+      "timeout_seconds": 90,
+      "enabled": true,
+      "autostart": false
+    },
+    "local-http-server": {
+      "name": "Example local HTTP MCP",
+      "transport": "streamable-http",
+      "url": "http://127.0.0.1:8000/mcp",
+      "permissions": [],
+      "timeout_seconds": 30,
+      "enabled": true,
+      "autostart": false
+    }
+  }
+}
