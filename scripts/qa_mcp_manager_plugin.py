@@ -182,7 +182,7 @@ def main() -> int:
                 "transport": "stdio",
                 "runtime": "python",
                 "command": "python",
-                "args": ["-m", "chuk_mcp_pptx.server", "stdio"],
+                "args": ["-c", "from chuk_mcp_pptx.server import mcp; mcp.run_stdio()"],
                 "cwd": str(source_target),
                 "source_dir": str(source_target),
                 "env": {
@@ -191,6 +191,7 @@ def main() -> int:
                     "MCP_LOG_LEVEL": "WARNING",
                     "PYTHONUTF8": "1",
                     "MCP_STDIO": "1",
+                    "MCP_TRANSPORT": "stdio",
                 },
                 "permissions": ["filesystem.read", "filesystem.write"],
                 "timeout_seconds": 120,
@@ -203,7 +204,7 @@ def main() -> int:
             report["engine"]["private_runtime"] = dependency_report["runtime_path"]
             report["checks"]["chuk_dependencies_installed_in_per_server_runtime"] = True
 
-            print("QA: connecting to Chuk PowerPoint via python -m chuk_mcp_pptx.server stdio", flush=True)
+            print("QA: connecting to Chuk PowerPoint via upstream StdioSyncTransport (mcp.run_stdio)", flush=True)
             try:
                 engine_server = manager.connect_server("chuk-pptx", confirmed=True)
             except Exception:
