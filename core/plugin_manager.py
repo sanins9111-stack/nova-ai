@@ -10,7 +10,7 @@ from core.tool_registry import ToolRegistry
 from interfaces.plugin_interface import PluginContext
 
 ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{1,63}$")
-VER_RE = re.compile(r"^\\d+\\.\\d+\\.\\d+(?:[-+][0-9A-Za-z.-]+)?$")
+VER_RE = re.compile(r"^\d+\\.\d+\\.\d+(?:[-+][0-9A-Za-z.-]+)?$")
 PERMISSIONS = {"filesystem.read","filesystem.write","network.access","process.execute","user_data.access","nova.tools","system.info"}
 
 class PluginManager:
@@ -95,10 +95,10 @@ class PluginManager:
             raise PluginError("entrypoint must be a safe path like main.py:create_plugin")
         missing=[]
         for dep in m.get("dependencies",[]):
-            name=re.split(r"[<>=!~;\\[]",str(dep),maxsplit=1)[0].replace("-","_").strip()
+            name=re.split(r"[<>=!~;\[]",str(dep),maxsplit=1)[0].replace("-","_").strip()
             if name and importlib.util.find_spec(name) is None: missing.append(str(dep))
         if missing: raise PluginError("Dependencies unavailable in bundled NOVA runtime: "+", ".join(missing))
-        module_name="nova_plugin_"+re.sub(r"\\W","_",pid)+"_"+hashlib.sha1(pid.encode()).hexdigest()[:8]
+        module_name="nova_plugin_"+re.sub(r"\W","_",pid)+"_"+hashlib.sha1(pid.encode()).hexdigest()[:8]
         spec=importlib.util.spec_from_file_location(module_name,entry)
         if not spec or not spec.loader: raise PluginError("Could not load plugin entrypoint")
         module=importlib.util.module_from_spec(spec); sys.modules[module_name]=module
