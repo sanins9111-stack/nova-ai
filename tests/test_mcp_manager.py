@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
@@ -346,7 +347,7 @@ class StreamableHTTPMCPClientTests(unittest.TestCase):
                 "method": self.headers.get("Mcp-Method"),
                 "name": self.headers.get("Mcp-Name"),
                 "protocol": self.headers.get("MCP-Protocol-Version"),
-                "metadata": (message.get("params") or {}).get("_meta", {}),
+                "metadata": (message.get("params") or {}).get("_meta", {}),\n                "param_greeting": self.headers.get("Mcp-Param-Greeting"),
             })
             if method == "server/discover":
                 result = {"supportedVersions": ["2026-07-28"],
@@ -354,7 +355,7 @@ class StreamableHTTPMCPClientTests(unittest.TestCase):
                           "ttlMs": 60000, "cacheScope": "private"}
             elif method == "tools/list":
                 result = {"tools": [{"name": "echo", "description": "Return input text.",
-                                    "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}}]}
+                                    "inputSchema": {"type": "object", "properties": {"text": {"type": "string", "x-mcp-header": "Greeting"}}}}]}
             elif method == "tools/call":
                 text = message.get("params", {}).get("arguments", {}).get("text", "")
                 result = {"content": [{"type": "text", "text": text}], "isError": False}
@@ -362,7 +363,7 @@ class StreamableHTTPMCPClientTests(unittest.TestCase):
                 result = {}
             else:
                 result = {}
-            response = {"jsonrpc": "2.0", "id": request_id, "result": result}
+            if method in {"server/discover", "tools/list", "tools/call"}:\n                result["resultType"] = "complete"\n            response = {"jsonrpc": "2.0", "id": request_id, "result": result}
             payload = json.dumps(response).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -386,7 +387,7 @@ class StreamableHTTPMCPClientTests(unittest.TestCase):
             self.assertEqual(result["protocol_version"], "2026-07-28")
             self.assertEqual(result["server_info"]["name"], "HTTP Test MCP")
             self.assertEqual([x["name"] for x in result["tools"]], ["echo"])
-            self.assertEqual(client.call_tool("echo", {"text": "سلام"})["content"][0]["text"], "سلام")
+            self.assertEqual(client.call_tool("echo", {"text": "سلام"}, input_schema=result["tools"][0]["inputSchema"])["content"][0]["text"], "سلام")
             self.assertEqual(client.health_check(), {"ok": True, "tool_count": 1})
             observed = self.Handler.observed_headers
             self.assertTrue(all(item["protocol"] == "2026-07-28" for item in observed))
@@ -395,6 +396,9 @@ class StreamableHTTPMCPClientTests(unittest.TestCase):
             self.assertEqual(tool_call["name"], "echo")
             self.assertEqual(tool_call["metadata"]["io.modelcontextprotocol/protocolVersion"], "2026-07-28")
             self.assertEqual(tool_call["metadata"]["io.modelcontextprotocol/clientInfo"]["name"], "NOVA MCP Manager")
+            self.assertTrue(tool_call["param_greeting"].startswith("=?base64?"))
+            encoded = tool_call["param_greeting"][9:-2]
+            self.assertEqual(base64.b64decode(encoded).decode("utf-8"), "سلام")
         finally:
             client.close()
             server.shutdown()
