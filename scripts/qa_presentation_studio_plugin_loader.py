@@ -4,8 +4,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 import tempfile
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 from core.event_bus import EventBus
 from core.permission_manager import PermissionManager
@@ -34,7 +39,7 @@ def main() -> int:
         }, confirmation_handler=lambda *_: True)
         registry = ToolRegistry(policy)
         manager = PluginManager(
-            root=Path(__file__).resolve().parents[1],
+            root=ROOT,
             plugin_settings={"plugin_dirs": []},
             tool_registry=registry,
             event_bus=EventBus(),
