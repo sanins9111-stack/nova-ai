@@ -31,20 +31,16 @@ class MCPManagerError(RuntimeError):
 
 
 def clean_schema(value: Any, root: bool = False) -> dict[str, Any]:
-    allowed = {"type", "required", "properties", "items", "enum", "minimum", "maximum",
-               "minLength", "maxLength", "minItems", "maxItems", "additionalProperties",
-               "pattern", "description", "title", "default", "x-mcp-header"}
+    """Preserve the complete JSON-compatible MCP inputSchema for Planner and Coder."""
     if not isinstance(value, dict):
         return {"type": "object"} if root else {}
-    output = {k: v for k, v in value.items() if k in allowed and k not in {"properties", "items"}}
-    if isinstance(value.get("properties"), dict):
-        output["properties"] = {str(k): clean_schema(v) for k, v in value["properties"].items() if isinstance(v, dict)}
-    if isinstance(value.get("items"), dict):
-        output["items"] = clean_schema(value["items"])
+    try:
+        output = json.loads(json.dumps(value, ensure_ascii=False))
+    except (TypeError, ValueError) as exc:
+        raise MCPManagerError("MCP tool inputSchema is not JSON serializable.") from exc
     if root and "type" not in output:
         output["type"] = "object"
     return output
-
 
 class MCPServerManager:
     def __init__(self, context: PluginContext, permission_policy: Mapping[str, Any] | None = None):
