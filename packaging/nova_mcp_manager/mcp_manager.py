@@ -347,6 +347,8 @@ class MCPServerManager:
             if server_id in self.clients and self.clients[server_id].connected:
                 return self.summary(server_id)
             cfg = rec["config"]
+            if not cfg.get("enabled", True):
+                raise MCPManagerError("MCP server is disabled. Enable it before connecting.")
             perms = self._required_permissions(cfg)
             rec.update(status="connecting", error=None)
             self._log(server_id, "Connecting over " + cfg["transport"] + ".")
@@ -519,6 +521,16 @@ class MCPServerManager:
                 self._mark_disconnected(server_id, "MCP health check failed: " + str(exc))
             return {"ok": False, "status": "error", "message": str(exc)}
 
+    def set_enabled(self, server_id: str, enabled: bool) -> dict[str, Any]:
+        rec = self.records.get(server_id)
+        if not rec:
+            raise MCPManagerError("MCP server not found.")
+        if not enabled:
+            self.disconnect_server(server_id)
+        rec["config"]["enabled"] = bool(enabled)
+        self._save()
+        self._log(server_id, "Server " + ("enabled." if enabled else "disabled."))
+        return self.summary(server_id)
     def set_autostart(self, server_id: str, enabled: bool) -> dict[str, Any]:
         rec = self.records.get(server_id)
         if not rec:
