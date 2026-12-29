@@ -939,6 +939,12 @@ export default function App() {
                     <h3>گزارش بررسی پروژه: {mcpProjectReview.project_name}</h3>
                     <p>فایل‌ها: {mcpProjectReview.file_count} · پروژهٔ Python MCP تشخیص داده شد: {mcpProjectReview.detected_python_mcp ? "بله" : "خیر"}</p>
                     <p>فایل‌های License: {(mcpProjectReview.license_files || []).join("، ") || "پیدا نشد؛ قبل از استفاده مجوز را جداگانه بررسی کنید."}</p>
+                    {Object.entries(mcpProjectReview.license_preview || {}).map(([name, text]: any) => (
+                      <div className="info-card" key={name}>
+                        <b>{name}</b>
+                        <pre className="log-view">{text}</pre>
+                      </div>
+                    ))}
                     <p>فایل‌های پیکربندی: {(mcpProjectReview.config_candidates || []).join("، ") || "پیدا نشد"}</p>
                     <p>نمونه فایل‌ها: {(mcpProjectReview.sample_files || []).slice(0, 20).join("، ")}</p>
                     <p>{mcpProjectReview.message}</p>
