@@ -208,9 +208,16 @@ class MCPClient(ABC):
             raise MCPProtocolError(message or "The MCP tool reported an error.")
         return result
 
-    def ping(self) -> dict[str, Any]:
-        params = {"_meta": _meta(self.protocol_version)} if self.protocol_version == CURRENT_PROTOCOL else {}
-        return self.rpc("ping", params, timeout=min(self.timeout, 10.0))
+    def health_check(self) -> dict[str, Any]:
+        """Probe a live server using a method valid in both current and legacy MCP."""
+        if self.protocol_version == CURRENT_PROTOCOL:
+            params = {"_meta": _meta(self.protocol_version)}
+            result = self.rpc("tools/list", params, timeout=min(self.timeout, 10.0))
+            tools = result.get("tools", [])
+            if not isinstance(tools, list):
+                raise MCPProtocolError("MCP health check received invalid tools/list output.")
+            return {"ok": True, "tool_count": len(tools)}
+        return self.rpc("ping", {}, timeout=min(self.timeout, 10.0))
 
 
 class StdioMCPClient(MCPClient):
