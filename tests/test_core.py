@@ -212,6 +212,45 @@ class DynamicPluginLifecycleTests(unittest.TestCase):
             "  context.register_tool(ToolDefinition(id='" + plugin_id + ".run', plugin_id=context.plugin_id, description='test', handler=lambda data, ctx: {'ok': True}))\n"
             "def create_plugin(context): return P()\n", encoding="utf-8")
 
+    def test_plugin_can_import_sibling_module_and_shutdown_on_disable(self):
+        folder = self.plugin_root / "sibling"
+        folder.mkdir(parents=True)
+        (folder / "plugin.json").write_text(
+            __import__("json").dumps({
+                "id": "test.sibling", "name": "Sibling", "description": "sibling imports",
+                "version": "1.0.0", "entrypoint": "main.py:create_plugin",
+                "permissions": [], "tools": [{"id": "test.sibling.run"}]
+            }), encoding="utf-8")
+        (folder / "helper.py").write_text('DESCRIPTION = "loaded from sibling module"\\n', encoding="utf-8")
+        (folder / "main.py").write_text(
+            "from interfaces.plugin_interface import ToolDefinition\\n"
+            "import helper\\n"
+            "class P:\\n"
+            " def register(self, context):\\n"
+            "  context.register_tool(ToolDefinition(id='test.sibling.run', plugin_id=context.plugin_id, description=helper.DESCRIPTION, handler=lambda data, ctx: {'ok': True}))\\n"
+            " def shutdown(self):\\n"
+            "  (context.plugin_dir / 'shutdown.marker').write_text('stopped', encoding='utf-8')\\n"
+            "def create_plugin(context): return P()\\n", encoding="utf-8")
+        self.manager.scan()
+        self.manager.enable("test.sibling")
+        tool = next(x for x in self.registry.list_tools() if x["id"] == "test.sibling.run")
+        self.assertEqual(tool["description"], "loaded from sibling module")
+        self.manager.disable("test.sibling")
+        self.assertEqual((folder / "shutdown.marker").read_text(encoding="utf-8"), "stopped")
+        self.assertNotIn(str(folder), __import__("sys").path)
+
+    def test_presentation_studio_manifest_matches_nova_plugin_contract(self):
+        import yaml
+        root = Path(__file__).resolve().parents[1]
+        manifest = yaml.safe_load(
+            (root / "packaging/nova_presentation_studio/plugin.yaml").read_text(encoding="utf-8")
+        )
+        self.assertEqual(manifest["id"], "nova.presentation.studio")
+        self.assertEqual(manifest["entrypoint"], "plugin.py:create_plugin")
+        self.assertEqual(manifest["dependencies"], [])
+        self.assertEqual(set(manifest["permissions"]), {"filesystem.read", "filesystem.write"})
+        self.assertFalse(manifest["enabled"])
+
     def test_external_plugin_discovery_enable_tool_and_disable(self):
         self._write_plugin(self.plugin_root / "dynamic")
         self.assertEqual(self.manager.scan()[0]["status"], "disabled")
