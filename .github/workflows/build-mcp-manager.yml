@@ -80,6 +80,8 @@ jobs:
           $bundle = Join-Path $zipRoot 'nova_mcp_manager'
           New-Item -ItemType Directory -Force -Path $bundle | Out-Null
           Copy-Item 'packaging/nova_mcp_manager/*' $bundle -Recurse -Force
+          Get-ChildItem -LiteralPath $bundle -Directory -Filter '__pycache__' -Recurse | Remove-Item -Recurse -Force
+          Get-ChildItem -LiteralPath $bundle -File -Recurse | Where-Object { $_.Extension -in @('.pyc', '.pyo') -or $_.Name -eq '.DS_Store' } | Remove-Item -Force
 
           $runtime = Join-Path $bundle 'runtimes/python'
           New-Item -ItemType Directory -Force -Path $runtime | Out-Null
