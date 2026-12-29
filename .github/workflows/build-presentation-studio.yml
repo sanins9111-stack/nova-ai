@@ -90,9 +90,11 @@ jobs:
           & $python $getPip --disable-pip-version-check --no-warn-script-location
           if ($LASTEXITCODE -ne 0) { throw 'Could not bootstrap pip into the private Python runtime.' }
 
+          & $python -m pip install --disable-pip-version-check --no-cache-dir --no-warn-script-location hatchling
+          if ($LASTEXITCODE -ne 0) { throw 'Could not install the upstream Hatchling build backend into the private runtime.' }
           Push-Location $enginePackage
           try {
-            & $python -m pip install --disable-pip-version-check --no-cache-dir --no-warn-script-location .
+            & $python -m pip install --no-build-isolation --disable-pip-version-check --no-cache-dir --no-warn-script-location .
             if ($LASTEXITCODE -ne 0) { throw 'Could not install upstream Chuk dependencies into the private runtime.' }
           } finally { Pop-Location }
 
