@@ -93,26 +93,62 @@ jobs:
           $listener.Start()
           $port = $listener.LocalEndpoint.Port
           $listener.Stop()
+
           $env:NOVA_API_TOKEN = [guid]::NewGuid().ToString('N')
           $env:NOVA_DATA_DIR = Join-Path $env:RUNNER_TEMP 'nova-sidecar-smoke'
+          $logDir = Join-Path $env:NOVA_DATA_DIR 'logs'
+          New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+
+          $stdoutPath = Join-Path $env:RUNNER_TEMP 'nova-sidecar.stdout.log'
+          $stderrPath = Join-Path $env:RUNNER_TEMP 'nova-sidecar.stderr.log'
+          Remove-Item $stdoutPath, $stderrPath -Force -ErrorAction SilentlyContinue
+
           $sidecar = Join-Path $PWD 'dist/sidecar/nova-backend.exe'
-          $process = Start-Process -FilePath $sidecar -ArgumentList @('--host', '127.0.0.1', '--port', "$port") -PassThru -WindowStyle Hidden
+          $process = Start-Process -FilePath $sidecar -ArgumentList @('--host', '127.0.0.1', '--port', "$port") -PassThru -WindowStyle Hidden -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
           $ready = $false
+          $lastError = 'The health endpoint did not respond.'
           try {
-            for ($attempt = 0; $attempt -lt 40; $attempt++) {
-              Start-Sleep -Milliseconds 500
+            # One-file PyInstaller startup can be slow on a fresh Windows runner
+            # while the executable extracts its bundled runtime and resources.
+            for ($attempt = 0; $attempt -lt 120; $attempt++) {
+              $process.Refresh()
+              if ($process.HasExited) {
+                throw "NOVA sidecar exited early with code $($process.ExitCode)."
+              }
               try {
                 $health = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/health" -Headers @{ Authorization = "Bearer $env:NOVA_API_TOKEN" } -TimeoutSec 2
                 if ($health.ok -eq $true) { $ready = $true; break }
+                $lastError = "Health endpoint returned an unexpected response: $($health | ConvertTo-Json -Compress)"
               } catch {
-                if ($process.HasExited) { throw "NOVA sidecar exited early with code $($process.ExitCode)." }
+                $lastError = $_.Exception.Message
               }
+              Start-Sleep -Milliseconds 500
             }
-            if (-not $ready) { throw 'Packaged Python sidecar did not expose its authenticated local health endpoint.' }
+
+            if (-not $ready) {
+              $details = @()
+              $sidecarLog = Join-Path $logDir 'nova.log'
+              if (Test-Path $sidecarLog) {
+                $details += '--- NOVA bootstrap/application log ---'
+                $details += Get-Content $sidecarLog -Tail 160
+              }
+              if (Test-Path $stdoutPath) {
+                $details += '--- Sidecar stdout ---'
+                $details += Get-Content $stdoutPath -Tail 80
+              }
+              if (Test-Path $stderrPath) {
+                $details += '--- Sidecar stderr ---'
+                $details += Get-Content $stderrPath -Tail 80
+              }
+              $diagnosticText = $details -join [Environment]::NewLine
+              throw ("Packaged Python sidecar did not become healthy within 60 seconds." + [Environment]::NewLine + "Last health check: $lastError" + [Environment]::NewLine + $diagnosticText)
+            }
+
             $shutdown = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$port/api/shutdown" -Headers @{ Authorization = "Bearer $env:NOVA_API_TOKEN" } -TimeoutSec 10
             if ($shutdown.ok -ne $true) { throw 'Packaged Python sidecar did not acknowledge orderly shutdown.' }
             Write-Host "Sidecar health and orderly shutdown OK; Ollama is not required for this smoke test."
           } finally {
+            $process.Refresh()
             if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue }
           }
 

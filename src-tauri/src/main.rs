@@ -4,7 +4,7 @@ use serde::Serialize;
 use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream, SocketAddr},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Mutex,
     thread,
     time::Duration,
@@ -33,9 +33,11 @@ fn get_backend_config(state: State<'_, BackendState>) -> BackendConfig {
     state.config.clone()
 }
 
-fn wait_until_backend_is_ready(port: u16, token: &str) -> Result<(), String> {
+fn wait_until_backend_is_ready(port: u16, token: &str, log_path: &Path) -> Result<(), String> {
     let address = SocketAddr::from(([127, 0, 0, 1], port));
-    for _ in 0..80 {
+    // Match the installer smoke test and allow time for one-file extraction on
+    // slower Windows machines or first launches with real-time virus scanning.
+    for _ in 0..240 {
         if let Ok(mut stream) = TcpStream::connect_timeout(&address, Duration::from_millis(300)) {
             let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
             let request = format!(
@@ -53,7 +55,10 @@ fn wait_until_backend_is_ready(port: u16, token: &str) -> Result<(), String> {
         }
         thread::sleep(Duration::from_millis(250));
     }
-    Err("NOVA's local backend did not become ready in 20 seconds. Check %LOCALAPPDATA%\\ai.nova.desktop\\logs\\nova.log.".to_string())
+    Err(format!(
+        "NOVA's local backend did not become ready in 60 seconds. Backend log: {}",
+        log_path.display()
+    ))
 }
 
 fn request_backend_shutdown(port: u16, token: &str) {
@@ -119,7 +124,7 @@ fn start_backend<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<Backend
         }
     });
 
-    if let Err(error) = wait_until_backend_is_ready(port, &token) {
+    if let Err(error) = wait_until_backend_is_ready(port, &token, &data_dir.join("logs").join("nova.log")) {
         let _ = child.kill();
         return Err(error.into());
     }
