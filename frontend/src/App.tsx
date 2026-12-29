@@ -908,6 +908,99 @@ export default function App() {
               </>
             )}
 
+
+            {page === "mcp" && (
+              <>
+                <div className="info-card">
+                  <div className="plugin-row">
+                    <div><h3>NOVA MCP Manager</h3><small>مدیریت چند سرور MCP و ثبت پویای ابزارها در Tool Registry</small></div>
+                    <span className="push">{mcpRuntime.python_runtime_available ? "Python Runtime آماده" : "Python Runtime ناموجود"}</span>
+                  </div>
+                  <p>داده‌ها: {mcpRuntime.data_dir || "—"}</p>
+                  <p>سرورهای ذخیره‌شده: {mcpServers.length} · Node.js: {mcpRuntime.node_available ? "در دسترس" : "نصب نیست"}</p>
+                  <button className="outline-btn" disabled={mcpBusy} onClick={() => void loadMcpManager()}><RefreshCw size={15}/> تازه‌سازی</button>
+                </div>
+
+                <div className="info-card settings-form">
+                  <h3>افزودن سرور از طریق JSON</h3>
+                  <p>فرمت رایج <code>mcpServers</code> پشتیبانی می‌شود. ذخیرهٔ JSON هیچ برنامه‌ای را اجرا نمی‌کند؛ اجرای سرور با دکمهٔ اتصال و تأیید جداگانه است.</p>
+                  <textarea className="log-view" rows={12} value={mcpJsonConfig} onChange={(event) => setMcpJsonConfig(event.target.value)} spellCheck={false} />
+                  <button className="outline-btn" disabled={mcpBusy} onClick={() => void importMcpJsonConfig()}><Plus size={15}/> ذخیرهٔ سرورها</button>
+                </div>
+
+                <div className="info-card">
+                  <h3>واردکردن پروژهٔ MCP از ZIP</h3>
+                  <p>ZIP به‌صورت امن استخراج و بررسی می‌شود؛ فرمان‌ها و وابستگی‌ها اجرا نمی‌شوند. پیکربندی پیشنهادی باید توسط کاربر بازبینی شود.</p>
+                  <label className="outline-btn">انتخاب ZIP پروژه<input type="file" accept=".zip,application/zip" hidden disabled={mcpBusy} onChange={(event) => { void importMcpProjectZip(event.target.files?.[0]); event.currentTarget.value = ""; }}/></label>
+                </div>
+
+                {mcpProjectReview && (
+                  <div className="info-card settings-form">
+                    <h3>گزارش بررسی پروژه: {mcpProjectReview.project_name}</h3>
+                    <p>فایل‌ها: {mcpProjectReview.file_count} · پروژهٔ Python MCP تشخیص داده شد: {mcpProjectReview.detected_python_mcp ? "بله" : "خیر"}</p>
+                    <p>فایل‌های License: {(mcpProjectReview.license_files || []).join("، ") || "پیدا نشد؛ قبل از استفاده مجوز را جداگانه بررسی کنید."}</p>
+                    <p>فایل‌های پیکربندی: {(mcpProjectReview.config_candidates || []).join("، ") || "پیدا نشد"}</p>
+                    <p>نمونه فایل‌ها: {(mcpProjectReview.sample_files || []).slice(0, 20).join("، ")}</p>
+                    <p>{mcpProjectReview.message}</p>
+                    <h4>پیکربندی پیشنهادی (قبل از ذخیره و اجرا بازبینی کنید)</h4>
+                    <textarea className="log-view" rows={10} value={mcpProjectConfig} onChange={(event) => setMcpProjectConfig(event.target.value)} spellCheck={false}/>
+                    <div className="plugin-row">
+                      <button className="outline-btn" disabled={mcpBusy} onClick={() => void configureImportedMcpProject()}><Check size={15}/> ثبت پیکربندی</button>
+                      <button className="outline-btn" disabled={mcpBusy} onClick={() => setMcpProjectReview(null)}>بستن گزارش</button>
+                    </div>
+                  </div>
+                )}
+
+                {mcpServers.map((server) => (
+                  <div className="info-card" key={server.id}>
+                    <div className="plugin-row">
+                      <Server size={17}/>
+                      <div><b>{server.name}</b><small>{server.id} · {server.transport} · {server.server_info?.name || "Server metadata unavailable"}</small></div>
+                      <span className="push">{server.status === "connected" ? "متصل" : server.status === "error" ? "خطا" : server.status === "connecting" ? "در حال اتصال" : "قطع"}</span>
+                    </div>
+                    {server.description && <p>{server.description}</p>}
+                    {server.error && <p className="route-reason">خطا: {server.error}</p>}
+                    <p>ابزارهای فعال: {server.tool_count} · مجوزها: {(server.permissions || []).join("، ") || "هیچ مجوز اضافی"}</p>
+                    <div className="plugin-row">
+                      {server.status === "connected"
+                        ? <button className="outline-btn" disabled={mcpBusy} onClick={() => void mcpServerAction(server.id, "disconnect")}>قطع اتصال</button>
+                        : <button className="outline-btn" disabled={mcpBusy} onClick={() => void connectMcpServer(server)}>اتصال و تأیید</button>}
+                      <button className="outline-btn" disabled={mcpBusy || server.status !== "connected"} onClick={() => void mcpServerAction(server.id, "test")}>آزمون</button>
+                      <button className="outline-btn" disabled={mcpBusy || server.status !== "connected"} onClick={() => void mcpServerAction(server.id, "restart")}>راه‌اندازی مجدد</button>
+                      <button className="outline-btn" disabled={mcpBusy} onClick={() => void mcpServerAction(server.id, "logs")}><Terminal size={14}/> لاگ</button>
+                      <button className="outline-btn" disabled={mcpBusy} onClick={() => void mcpServerAction(server.id, "delete")}><Trash2 size={14}/> حذف</button>
+                    </div>
+                    <label className="plugin-row">
+                      <input type="checkbox" checked={!!server.autostart} disabled={mcpBusy} onChange={(event) => void setMcpAutostart(server.id, event.target.checked)}/>
+                      اجرای خودکار پس از شروع NOVA (فقط پس از تأیید قبلی و مجوزهای بدون نیاز به تأیید مجدد)
+                    </label>
+                    {server.tools?.length > 0 && (
+                      <div className="info-card">
+                        <h4>ابزارهای سرور</h4>
+                        {server.tools.map((tool: any) => <div className="plugin-row" key={tool.name}><Zap size={14}/><div><b>{tool.name}</b><small>{tool.description || "No description"} · {tool.tool_id}</small></div></div>)}
+                      </div>
+                    )}
+                    {mcpLogs[server.id] && <pre className="log-view">{mcpLogs[server.id].join("\n") || "لاگی ثبت نشده است."}</pre>}
+                    {server.source_dir && server.config?.runtime === "python" && (
+                      <button className="outline-btn" disabled={mcpBusy || !mcpRuntime.python_runtime_available} onClick={() => void installMcpDependencies(server)}>
+                        نصب وابستگی‌های Python در Runtime جداگانه
+                      </button>
+                    )}
+                  </div>
+                ))}
+                <div className="info-card">
+                  <h3>ابزارهای MCP ثبت‌شده در NOVA Tool Registry</h3>
+                  <p>ابزارها توسط Planner قابل‌مشاهده‌اند؛ Coder نیز می‌تواند ابزار ثبت‌شده را انتخاب کند. هر فراخوانی از Permission Manager عبور می‌کند.</p>
+                  {pluginTools.filter((tool) => String(tool.id).startsWith("mcp.") || tool.plugin_id === "nova.mcp.manager").map((tool) => (
+                    <div className="plugin-row" key={tool.id}><Zap size={14}/><div><b>{tool.id}</b><small>{tool.description}</small></div></div>
+                  ))}
+                </div>
+                <div className="info-card">
+                  <small>امنیت: هیچ سروری هنگام واردکردن JSON/ZIP اجرا نمی‌شود. فعال‌سازی، اجرای فرمان و نصب وابستگی نیازمند تأیید کاربر و سیاست مجوز NOVA است. فرایندهای STDIO در یک پردازش جدا اجرا می‌شوند، اما sandbox سیستم‌عامل یا حساب کاربری مستقل نیستند.</small>
+                </div>
+              </>
+            )}
+
             {page === "settings" && (
               <>
                 <div className="info-card settings-form">
