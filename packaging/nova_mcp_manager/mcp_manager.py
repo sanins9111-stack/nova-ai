@@ -491,7 +491,7 @@ class MCPServerManager:
         if not client or not client.connected:
             return {"ok": False, "status": "disconnected", "message": "Connect the server first."}
         try:
-            return {"ok": True, "status": "connected", "result": client.ping()}
+            return {"ok": True, "status": "connected", "result": client.health_check()}
         except Exception as exc:
             if isinstance(exc, (MCPTransportError, MCPTimeoutError)):
                 self._mark_disconnected(server_id, "MCP health check failed: " + str(exc))
