@@ -38,6 +38,9 @@ export default function App() {
   const [sidebar, setSidebar] = useState(true);
   const [page, setPage] = useState<Page>("chat");
   const [status, setStatus] = useState<any>({});
+  const [pluginItems, setPluginItems] = useState<any[]>([]);
+  const [pluginTools, setPluginTools] = useState<any[]>([]);
+  const [pluginBusy, setPluginBusy] = useState(false);
   const [search, setSearch] = useState("");
   const [prefs, setPrefs] = useState({ context_messages: 16, num_ctx: 4096, num_predict: 1024, data_dir: "" });
   const [logs, setLogs] = useState<string[]>([]);
@@ -56,6 +59,61 @@ export default function App() {
     const headers = new Headers(init.headers || {});
     if (backend.current.token) headers.set("Authorization", `Bearer ${backend.current.token}`);
     return fetch(`${backend.current.baseUrl}${path}`, { ...init, headers });
+  }
+
+  async function loadPlugins() {
+    try {
+      const response = await apiFetch("/api/plugins/refresh", { method: "POST" });
+      if (!response.ok) throw new Error(await response.text());
+      const data = await response.json();
+      setPluginItems(data.plugins || []);
+      setPluginTools(data.tools || []);
+    } catch (error) {
+      setNotice(`دریافت افزونه‌ها ناموفق بود: ${String(error)}`);
+    }
+  }
+
+  async function changePlugin(id: string, action: "enable" | "disable" | "delete") {
+    if (action === "delete" && !window.confirm("این افزونه و فایل‌های آن حذف شود؟")) return;
+    setPluginBusy(true);
+    try {
+      const response = action === "delete"
+        ? await apiFetch(`/api/plugins/${encodeURIComponent(id)}`, { method: "DELETE" })
+        : await apiFetch(`/api/plugins/${encodeURIComponent(id)}/${action}`, { method: "POST" });
+      if (!response.ok) throw new Error(await response.text());
+      await loadPlugins();
+      setNotice(action === "enable" ? "افزونه فعال شد." : action === "disable" ? "افزونه غیرفعال شد." : "افزونه حذف شد.");
+    } catch (error) {
+      setNotice(`عملیات افزونه ناموفق بود: ${String(error)}`);
+    } finally { setPluginBusy(false); }
+  }
+
+  async function installPlugin(file?: File) {
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith(".zip")) {
+      setNotice("فقط فایل ZIP افزونه پذیرفته می‌شود.");
+      return;
+    }
+    setPluginBusy(true);
+    try {
+      const response = await apiFetch("/api/plugins/install", {
+        method: "PUT",
+        headers: { "Content-Type": "application/zip" },
+        body: file,
+      });
+      if (!response.ok) throw new Error(await response.text());
+      await loadPlugins();
+      setNotice("افزونه نصب شد؛ برای اجرای کد آن، دکمه فعال‌سازی را بزنید.");
+    } catch (error) {
+      setNotice(`نصب افزونه ناموفق بود: ${String(error)}`);
+    } finally { setPluginBusy(false); }
+  }
+
+  async function openPluginFolder() {
+    try {
+      const response = await apiFetch("/api/plugins/open-folder", { method: "POST" });
+      if (!response.ok) throw new Error(await response.text());
+    } catch (error) { setNotice(`باز کردن پوشه افزونه‌ها ناموفق بود: ${String(error)}`); }
   }
 
   async function loadStatus() {
@@ -361,6 +419,8 @@ export default function App() {
     } else if (page === "logs") {
       apiFetch("/api/logs").then((response) => response.json()).then((data) => setLogs(data.lines || []))
         .catch(() => setLogs([]));
+    } else if (page === "plugins") {
+      void loadPlugins();
     } else if (page === "models") {
       apiFetch("/api/models").then((response) => response.json()).then((data) => {
         setModelList(data.installed || []);
@@ -592,14 +652,39 @@ export default function App() {
             )}
 
             {page === "plugins" && (
-              <div className="info-card">
-                <h3>افزونه‌های بارگذاری‌شده</h3>
-                <p>{(status.plugins || []).length} افزونه بارگذاری‌شده</p>
-                {(status.tools || []).map((tool: any) => (
-                  <div className="plugin-row" key={tool.id}><Zap size={16} /><div><b>{tool.id}</b><small>{tool.description}</small></div></div>
+              <>
+                <div className="info-card">
+                  <h3>مدیریت افزونه‌های پویا</h3>
+                  <p>افزونه‌ها از پوشهٔ خارجی کاربر بارگذاری می‌شوند و برای افزودن افزونه جدید نیازی به ساخت مجدد EXE نیست.</p>
+                  <div className="plugin-row">
+                    <button className="outline-btn" disabled={pluginBusy} onClick={() => void loadPlugins()}><RefreshCw size={15}/> بروزرسانی افزونه‌ها</button>
+                    <button className="outline-btn" onClick={() => void openPluginFolder()}><Archive size={15}/> باز کردن پوشه</button>
+                    <label className="outline-btn">افزودن ZIP<input type="file" accept=".zip,application/zip" style={{display:"none"}} disabled={pluginBusy} onChange={(e) => { void installPlugin(e.target.files?.[0]); e.currentTarget.value = ""; }}/></label>
+                  </div>
+                  <small>پوشهٔ اصلی: %LOCALAPPDATA%/NOVA_AI/plugins/</small>
+                </div>
+                {pluginItems.map((plugin) => (
+                  <div className="info-card" key={plugin.id}>
+                    <div className="plugin-row"><Zap size={17}/><div><b>{plugin.name} · v{plugin.version || "?"}</b><small>{plugin.id} · {plugin.description}</small></div><span className="push">{plugin.status === "active" ? "فعال" : plugin.status === "error" ? "خطا" : "غیرفعال"}</span></div>
+                    {plugin.error && <p className="route-reason">خطا: {plugin.error}</p>}
+                    <p>دسترسی‌ها: {(plugin.permissions || []).join("، ") || "بدون دسترسی ویژه"}</p>
+                    <p>ابزارها: {(plugin.tools || []).map((tool: any) => typeof tool === "string" ? tool : tool.id).join("، ") || "—"}</p>
+                    <div className="plugin-row">
+                      {plugin.status === "active"
+                        ? <button className="outline-btn" disabled={pluginBusy} onClick={() => void changePlugin(plugin.id,"disable")}>غیرفعال‌سازی</button>
+                        : <button className="outline-btn" disabled={pluginBusy || plugin.status === "error"} onClick={() => void changePlugin(plugin.id,"enable")}>فعال‌سازی</button>}
+                      <button className="outline-btn" disabled={pluginBusy} onClick={() => void changePlugin(plugin.id,"delete")}><Trash2 size={14}/> حذف</button>
+                    </div>
+                  </div>
                 ))}
-                <small>افزونه‌های Python در پردازش Backend اجرا می‌شوند؛ مجوزها به‌صورت پیش‌فرض مسدود هستند.</small>
-              </div>
+                <div className="info-card">
+                  <h3>ابزارهای ثبت‌شده در Tool Registry</h3>
+                  {pluginTools.map((tool) => <div className="plugin-row" key={tool.id}><Zap size={15}/><div><b>{tool.id}</b><small>{tool.description} · {tool.plugin_id}</small></div></div>)}
+                </div>
+                <div className="info-card">
+                  <small>امنیت: کد افزونهٔ Python با هویت کاربر ویندوز و در همان پردازش Backend اجرا می‌شود؛ سیستم مجوزها فراخوانی ابزارها را کنترل می‌کند، اما sandbox سیستم‌عامل نیست. فقط افزونه‌های مورداعتماد را فعال کنید. نصب خودکار وابستگی‌ها و Python Runtime ایزوله هنوز در این نسخه پیاده‌سازی نشده است.</small>
+                </div>
+              </>
             )}
 
             {page === "settings" && (
