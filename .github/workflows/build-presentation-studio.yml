@@ -1,0 +1,139 @@
+name: Build NOVA Presentation Studio Plugin
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "packaging/nova_presentation_studio/**"
+      - "core/plugin_manager.py"
+      - "core/tool_registry.py"
+      - "core/executor.py"
+      - "core/router.py"
+      - "api.py"
+      - "tests/**"
+      - ".github/workflows/build-presentation-studio.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nova-presentation-studio-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package-and-test:
+    name: Bundle private engine, install through NOVA, generate Persian PPTX
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout NOVA source
+        uses: actions/checkout@v4
+
+      - name: Set up NOVA test Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install host-side plugin test dependency
+        run: python -m pip install --disable-pip-version-check "PyYAML>=6,<7"
+
+      - name: Fetch pinned upstream Chuk engine source
+        shell: pwsh
+        run: |
+          $engine = Join-Path $env:RUNNER_TEMP 'chuk-mcp-pptx'
+          git clone --filter=blob:none --no-checkout https://github.com/IBM-Labs/chuk-mcp-pptx.git $engine
+          if ($LASTEXITCODE -ne 0) { throw 'Could not clone upstream chuk-mcp-pptx.' }
+          git -C $engine checkout --detach b4cf39f924bfaa5e5086f8837913e8a97088292a
+          if ($LASTEXITCODE -ne 0) { throw 'Could not checkout the pinned Chuk source commit.' }
+          $actual = git -C $engine rev-parse HEAD
+          if ($actual -ne 'b4cf39f924bfaa5e5086f8837913e8a97088292a') { throw "Unexpected engine revision: $actual" }
+          "CHUK_ENGINE=$engine" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Build self-contained plugin package and private Python runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bundle = Join-Path $PWD 'dist/plugin/nova_presentation_studio'
+          New-Item -ItemType Directory -Force -Path $bundle | Out-Null
+          Copy-Item 'packaging/nova_presentation_studio/*' $bundle -Recurse -Force
+
+          $enginePackage = Join-Path $bundle 'engine'
+          New-Item -ItemType Directory -Force -Path (Join-Path $enginePackage 'src') | Out-Null
+          Copy-Item (Join-Path $env:CHUK_ENGINE 'src/chuk_mcp_pptx') (Join-Path $enginePackage 'src/chuk_mcp_pptx') -Recurse -Force
+          Copy-Item (Join-Path $env:CHUK_ENGINE 'pyproject.toml') $enginePackage -Force
+          Copy-Item (Join-Path $env:CHUK_ENGINE 'README.md') $enginePackage -Force
+          Copy-Item (Join-Path $env:CHUK_ENGINE 'LICENSE') (Join-Path $bundle 'licenses/CHUK-MCP-PPTX-LICENSE.txt') -Force
+          if (Test-Path (Join-Path $env:CHUK_ENGINE 'NOTICE')) {
+            Copy-Item (Join-Path $env:CHUK_ENGINE 'NOTICE') (Join-Path $bundle 'licenses/CHUK-MCP-PPTX-NOTICE.txt') -Force
+          }
+
+          $runtime = Join-Path $bundle 'runtime'
+          New-Item -ItemType Directory -Force -Path $runtime | Out-Null
+          $embedZip = Join-Path $env:RUNNER_TEMP 'python-3.14.11-embed-amd64.zip'
+          Invoke-WebRequest -Uri 'https://www.python.org/ftp/python/3.14.11/python-3.14.11-embed-amd64.zip' -OutFile $embedZip
+          $sha = (Get-FileHash $embedZip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($sha -ne '52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964') {
+            throw "Python embeddable package SHA-256 mismatch: $sha"
+          }
+          Expand-Archive -Path $embedZip -DestinationPath $runtime -Force
+          $pth = Join-Path $runtime 'python314._pth'
+          if (-not (Test-Path $pth)) { throw 'Python 3.14 embeddable path configuration was not found.' }
+          @('python314.zip', '.', 'Lib\site-packages', 'import site') | Set-Content -Path $pth -Encoding ascii
+          New-Item -ItemType Directory -Force -Path (Join-Path $runtime 'Lib/site-packages') | Out-Null
+          Copy-Item (Join-Path $bundle 'worker/sitecustomize.py') (Join-Path $runtime 'sitecustomize.py') -Force
+
+          $python = Join-Path $runtime 'python.exe'
+          $getPip = Join-Path $env:RUNNER_TEMP 'get-pip.py'
+          Invoke-WebRequest -Uri 'https://bootstrap.pypa.io/get-pip.py' -OutFile $getPip
+          & $python $getPip --disable-pip-version-check --no-warn-script-location
+          if ($LASTEXITCODE -ne 0) { throw 'Could not bootstrap pip into the private Python runtime.' }
+
+          Push-Location $enginePackage
+          try {
+            & $python -m pip install --disable-pip-version-check --no-cache-dir --no-warn-script-location .
+            if ($LASTEXITCODE -ne 0) { throw 'Could not install upstream Chuk dependencies into the private runtime.' }
+          } finally { Pop-Location }
+
+          & $python -c "import sys, mcp, chuk_mcp_pptx, pptx; print('Private runtime:', sys.version); print('Chuk:', chuk_mcp_pptx.__file__); print('MCP:', mcp.__file__); print('python-pptx:', pptx.__version__)"
+          if ($LASTEXITCODE -ne 0) { throw 'Private engine runtime import smoke test failed.' }
+          & $python -m pip freeze | Out-File -FilePath (Join-Path $bundle 'runtime/DEPENDENCIES.txt') -Encoding utf8
+
+      - name: Build and verify 10-slide Persian solar-system presentation with the Chuk engine
+        shell: pwsh
+        run: |
+          $bundle = Join-Path $PWD 'dist/plugin/nova_presentation_studio'
+          $python = Join-Path $bundle 'runtime/python.exe'
+          $output = Join-Path $PWD 'dist/demo/solar_system_fa.pptx'
+          $report = Join-Path $PWD 'dist/qa/solar_system_fa.json'
+          $data = Join-Path $env:RUNNER_TEMP 'nova-presentation-engine-data'
+          & $python (Join-Path $bundle 'worker/qa_solar_system.py') --engine-host (Join-Path $bundle 'worker/engine_host.py') --data-dir $data --output $output --report $report
+          if ($LASTEXITCODE -ne 0) { throw 'The real Chuk MCP 10-slide presentation QA failed.' }
+
+      - name: Package the exact ZIP accepted by NOVA PluginManager
+        shell: pwsh
+        run: |
+          $bundle = Join-Path $PWD 'dist/plugin/nova_presentation_studio'
+          $zip = Join-Path $PWD 'dist/NOVA_Presentation_Studio_Plugin.zip'
+          Compress-Archive -Path $bundle -DestinationPath $zip -CompressionLevel Optimal -Force
+          $size = (Get-Item $zip).Length
+          if ($size -gt 200MB) { throw "Plugin ZIP exceeds NOVA's 200 MB upload limit: $size bytes" }
+          Get-FileHash $zip -Algorithm SHA256 | Format-List
+          Write-Host "Plugin package size: $size bytes"
+
+      - name: Install, discover, activate, call a tool, disable and remove via NOVA PluginManager
+        run: |
+          python scripts/qa_presentation_studio_plugin_loader.py --zip dist/NOVA_Presentation_Studio_Plugin.zip --report dist/qa/plugin_manager_lifecycle.json
+          if ($LASTEXITCODE -ne 0) { throw 'NOVA PluginManager lifecycle integration test failed.' }
+
+      - name: Upload final plugin, editable demo deck and QA reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: NOVA-Presentation-Studio
+          path: |
+            dist/NOVA_Presentation_Studio_Plugin.zip
+            dist/demo/solar_system_fa.pptx
+            dist/qa/*.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
