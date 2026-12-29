@@ -457,8 +457,8 @@ def remove_plugin(plugin_id: str):
 async def install_plugin(request: Request):
     # Raw ZIP upload avoids adding a multipart dependency to the frozen backend.
     payload = await request.body()
-    if not payload or len(payload) > 50 * 1024 * 1024:
-        raise HTTPException(413, "ZIP must be between 1 byte and 50 MB")
+    if not payload or len(payload) > 200 * 1024 * 1024:
+        raise HTTPException(413, "ZIP must be between 1 byte and 200 MB")
     if not payload.startswith(b"PK"):
         raise HTTPException(400, "Upload must be a ZIP archive")
     temp_root = DATA_DIR / "plugin_uploads"

@@ -19,7 +19,7 @@ class PluginManager:
                  event_bus: EventBus, logger: logging.Logger|None=None):
         self.root=root.resolve(); self.settings=plugin_settings; self.registry=tool_registry
         self.events=event_bus; self.log=logger or logging.getLogger(__name__)
-        self.enabled=dict(plugin_settings.get("enabled",{})); self.modules={}; self.states={}
+        self.enabled=dict(plugin_settings.get("enabled",{})); self.modules={}; self.instances={}; self.states={}
         local=Path(os.getenv("LOCALAPPDATA",str(Path.home()/"AppData/Local")))
         self.state_path=local/"NOVA_AI"/"plugin_state.json"
         try:
@@ -114,9 +114,12 @@ class PluginManager:
             if name and importlib.util.find_spec(name) is None: missing.append(str(dep))
         if missing: raise PluginError("Dependencies unavailable in bundled NOVA runtime: "+", ".join(missing))
         module_name="nova_plugin_"+re.sub(r"\W","_",pid)+"_"+hashlib.sha1(pid.encode()).hexdigest()[:8]
-        spec=importlib.util.spec_from_file_location(module_name,entry)
+        # Load the entrypoint as a uniquely named package so relative imports such as
+        # from .bridge import MCPBridge cannot collide with another plugin's modules.
+        spec=importlib.util.spec_from_file_location(module_name,entry,submodule_search_locations=[str(folder)])
         if not spec or not spec.loader: raise PluginError("Could not load plugin entrypoint")
         module=importlib.util.module_from_spec(spec); sys.modules[module_name]=module
+        instance = None
         try:
             spec.loader.exec_module(module)
             factory=getattr(module,factory_name,None)
@@ -134,38 +137,59 @@ class PluginManager:
                 if actual_ids != declared_ids:
                     raise PluginError(f"Manifest tools do not match registered tools: declared={sorted(declared_ids)}, actual={sorted(actual_ids)}")
         except Exception as exc:
-            self.registry.unregister_plugin(pid); sys.modules.pop(module_name,None)
+            shutdown = getattr(instance, "shutdown", None)
+            if callable(shutdown):
+                try:
+                    shutdown()
+                except Exception:
+                    self.log.exception("Plugin shutdown after activation failure failed: %s", pid)
+            self.registry.unregister_plugin(pid)
+            self._remove_module_tree(module_name)
             item.update(enabled=False,status="error",error=str(exc))
             self.enabled[pid]=False
             self._save_state()
             raise
-        self.modules[pid]=module_name; self.enabled[pid]=True; self._save_state()
+        self.modules[pid]=module_name; self.instances[pid]=instance
+        self.enabled[pid]=True; self._save_state()
         item.update(enabled=True,status="active",error=None); self.events.publish("plugin.loaded",{"plugin_id":pid})
         return dict(item)
+
+    @staticmethod
+    def _remove_module_tree(module_name: str) -> None:
+        for name in list(sys.modules):
+            if name == module_name or name.startswith(module_name + "."):
+                sys.modules.pop(name, None)
 
     def disable(self,pid):
         item=self.states.get(pid)
         if not item: raise PluginError("Plugin not found")
         self.registry.unregister_plugin(pid)
+        instance=self.instances.pop(pid,None)
+        shutdown=getattr(instance, "shutdown", None)
+        if callable(shutdown):
+            try:
+                shutdown()
+            except Exception:
+                self.log.exception("Plugin shutdown failed: %s", pid)
         name=self.modules.pop(pid,None)
-        if name: sys.modules.pop(name,None)
+        if name: self._remove_module_tree(name)
         self.enabled[pid]=False; self._save_state(); item.update(enabled=False,status="disabled")
         return dict(item)
 
     def install_zip(self,archive:Path):
-        if archive.stat().st_size>50*1024*1024: raise PluginError("ZIP exceeds 50 MB")
+        if archive.stat().st_size>200*1024*1024: raise PluginError("ZIP exceeds 200 MB")
         stage=self.roots[0]/".staging"; shutil.rmtree(stage,ignore_errors=True); stage.mkdir()
         try:
             with zipfile.ZipFile(archive) as z:
                 members=z.infolist()
-                if len(members)>2000: raise PluginError("Too many ZIP entries")
+                if len(members)>10000: raise PluginError("Too many ZIP entries")
                 roots=set(); total=0
                 for item in members:
                     rel=PurePosixPath(item.filename.replace("\\","/"))
                     if rel.is_absolute() or ".." in rel.parts or not rel.parts or ":" in rel.parts[0]:
                         raise PluginError("Unsafe ZIP path")
                     total+=item.file_size
-                    if total>100*1024*1024: raise PluginError("ZIP expands beyond 100 MB")
+                    if total>350*1024*1024: raise PluginError("ZIP expands beyond 350 MB")
                     if (item.external_attr>>16)&0o170000==0o120000: raise PluginError("ZIP symlink rejected")
                     roots.add(rel.parts[0])
                 if len(roots)!=1: raise PluginError("ZIP must contain one top-level plugin folder")
