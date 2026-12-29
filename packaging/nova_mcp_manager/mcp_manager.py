@@ -721,25 +721,59 @@ class MCPServerManager:
         self._authorize("mcp.install-dependencies." + server_id, ["process.execute", "network.access"])
         python = self._private_runtime_copy(server_id)
         target = python.parent / "Lib" / "site-packages"
-        base_args = [str(python), "-m", "pip", "install", "--disable-pip-version-check",
-                     "--no-warn-script-location", "--target", str(target)]
+        base_args = [
+            str(python), "-m", "pip", "install",
+            "--disable-pip-version-check", "--no-warn-script-location",
+            "--target", str(target),
+        ]
+        commands: list[list[str]] = []
         if pyproject.is_file():
-            args = [*base_args, str(root)]
-        else:
-            args = [*base_args, "-r", str(requirements)]
+            try:
+                with pyproject.open("rb") as stream:
+                    project_data = tomllib.load(stream)
+                build_requires = project_data.get("build-system", {}).get("requires", [])
+                if not isinstance(build_requires, list):
+                    raise MCPManagerError("pyproject build-system.requires must be an array.")
+            except MCPManagerError:
+                raise
+            except Exception as exc:
+                raise MCPManagerError("Could not parse pyproject.toml: " + str(exc)) from exc
+            # Install PEP 517 build backends (e.g. hatchling) into this private
+            # runtime before building the local project. --no-build-isolation is
+            # then safe because the build backend is already importable here.
+            if build_requires:
+                commands.append([*base_args, *[str(item) for item in build_requires]])
+            commands.append([
+                str(python), "-m", "pip", "install", "--no-build-isolation",
+                "--disable-pip-version-check", "--no-warn-script-location",
+                "--target", str(target), str(root),
+            ])
+        elif requirements.is_file():
+            commands.append([*base_args, "-r", str(requirements)])
+        combined_output: list[str] = []
         self._log(server_id, "Installing approved dependencies into an isolated runtime.")
-        try:
-            result = subprocess.run(args, cwd=str(root), capture_output=True, text=True, timeout=900,
-                check=False, shell=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        except subprocess.TimeoutExpired as exc:
-            raise MCPManagerError("Dependency installation exceeded 15 minutes.") from exc
-        self._client_log(server_id, result.stdout[-3000:])
-        self._client_log(server_id, result.stderr[-5000:])
-        if result.returncode:
-            details = "\n".join(self.get_logs(server_id)[-4:])
-            raise MCPManagerError(
-                "pip failed; inspect the server log for details. Last output:\n" + details[-7000:]
-            )
+        for index, command in enumerate(commands, start=1):
+            try:
+                result = subprocess.run(
+                    command, cwd=str(root), capture_output=True, text=True,
+                    timeout=900, check=False, shell=False,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise MCPManagerError(
+                    "Dependency installation exceeded 15 minutes during step " + str(index) + "."
+                ) from exc
+            stdout = result.stdout[-3000:]
+            stderr = result.stderr[-5000:]
+            combined_output.extend([stdout, stderr])
+            self._client_log(server_id, stdout)
+            self._client_log(server_id, stderr)
+            if result.returncode:
+                details = "\n".join(self.get_logs(server_id)[-6:])
+                raise MCPManagerError(
+                    "pip failed during dependency step " + str(index) +
+                    "; inspect the server log. Last output:\n" + details[-7000:]
+                )
         cfg["runtime_path"] = str(python)
         self._save()
         return {"ok": True, "runtime_path": str(python), "message": "Dependencies installed per server."}
