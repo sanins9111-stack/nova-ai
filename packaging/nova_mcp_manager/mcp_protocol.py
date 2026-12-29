@@ -119,6 +119,7 @@ class MCPClient(ABC):
         """Negotiate current stateless protocol or fall back to legacy initialize."""
         with self._lock:
             modern = False
+            discovered_legacy: str | None = None
             try:
                 result = self.rpc(
                     "server/discover",
@@ -127,22 +128,20 @@ class MCPClient(ABC):
                 )
                 versions = result.get("supportedVersions") or result.get("supported_versions") or []
                 if isinstance(versions, list) and CURRENT_PROTOCOL not in versions:
-                    compatible = [v for v in versions if isinstance(v, str)]
-                    if not compatible:
-                        raise MCPProtocolError("MCP server discovery returned no supported protocol versions.")
-                    # Prefer the highest advertised version no newer than the client.
-                    self.protocol_version = compatible[0]
+                    candidates = [v for v in versions if isinstance(v, str) and v in LEGACY_PROTOCOLS]
+                    discovered_legacy = candidates[0] if candidates else None
                 else:
                     self.protocol_version = CURRENT_PROTOCOL
-                self.server_info = result.get("serverInfo") or result.get("server_info") or {}
-                modern = True
+                    self.server_info = result.get("serverInfo") or result.get("server_info") or {}
+                    modern = True
             except Exception as exc:
                 self.log.info("MCP server uses legacy handshake or does not implement server/discover: %s", exc)
 
             if not modern:
                 last_error: Exception | None = None
                 initialized = False
-                for version in LEGACY_PROTOCOLS:
+                versions_to_try = ([discovered_legacy] if discovered_legacy else list(LEGACY_PROTOCOLS))
+                for version in versions_to_try:
                     try:
                         result = self.rpc(
                             "initialize",
@@ -394,7 +393,7 @@ class StreamableHTTPMCPClient(MCPClient):
     def _http(self, message: dict[str, Any], *, timeout: float | None = None) -> dict[str, Any]:
         method = str(message.get("method") or "")
         params = message.get("params") if isinstance(message.get("params"), dict) else {}
-        protocol = self.protocol_version or CURRENT_PROTOCOL
+        protocol = self.protocol_version or (CURRENT_PROTOCOL if method == "server/discover" else LEGACY_PROTOCOLS[1])
         modern = protocol == CURRENT_PROTOCOL
         headers = {
             "Content-Type": "application/json",
@@ -409,7 +408,7 @@ class StreamableHTTPMCPClient(MCPClient):
             })
             if method == "tools/call" and params.get("name") is not None:
                 headers["Mcp-Name"] = self._header_safe(str(params["name"]))
-        else:
+        elif method != "initialize":
             headers["MCP-Protocol-Version"] = protocol
             if self.session_id:
                 headers["MCP-Session-Id"] = self.session_id
