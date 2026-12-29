@@ -1,0 +1,5 @@
+plugin_dirs:
+  - plugins
+# Per-plugin overrides. true does not bypass the plugin manifest's own enabled flag.
+enabled:
+  example.echo: true

@@ -1,0 +1,163 @@
+from __future__ import annotations
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock
+
+from core.config import load_config
+from core.exceptions import PermissionDenied, ModelError
+from core.model_manager import ModelManager
+from core.permission_manager import PermissionManager
+from core.planner import Planner
+from core.plugin_manager import PluginManager
+from core.event_bus import EventBus
+from core.tool_registry import ToolRegistry
+from interfaces.plugin_interface import ToolDefinition
+
+
+class ConfigTests(unittest.TestCase):
+    def test_project_configuration_loads(self):
+        root = Path(__file__).resolve().parents[1]
+        config = load_config(root)
+        self.assertIn("planner", config.model_roles)
+        self.assertIn("executor", config.model_roles)
+        self.assertEqual(config.ollama_base_url, "http://127.0.0.1:11434")
+
+
+class PermissionTests(unittest.TestCase):
+    def test_capability_is_denied_by_default(self):
+        manager = PermissionManager({"capabilities": {}})
+        with self.assertRaises(PermissionDenied):
+            manager.authorize("test.tool", ("filesystem.read",))
+
+    def test_sensitive_capability_requires_user_confirmation(self):
+        policy = {"capabilities": {"filesystem.read": {"allowed": True, "require_confirmation": True}}}
+        denied = PermissionManager(policy, confirmation_handler=lambda *_: False)
+        with self.assertRaises(PermissionDenied):
+            denied.authorize("test.tool", ("filesystem.read",))
+        allowed = PermissionManager(policy, confirmation_handler=lambda *_: True)
+        allowed.authorize("test.tool", ("filesystem.read",))
+
+    def test_tool_input_and_output_contracts_are_checked(self):
+        from core.exceptions import ToolError
+        policy = PermissionManager({"capabilities": {}})
+        registry = ToolRegistry(policy)
+        definition = ToolDefinition(
+            id="demo.contract", plugin_id="demo", description="schema test",
+            handler=lambda data, _ctx: {"ok": "not-a-boolean"},
+            input_schema={
+                "type": "object", "required": ["message"], "additionalProperties": False,
+                "properties": {"message": {"type": "string", "minLength": 1}},
+            },
+            output_schema={"type": "object", "required": ["ok"], "properties": {"ok": {"type": "boolean"}}},
+        )
+        registry.register(definition)
+        with self.assertRaises(ToolError):
+            registry.execute("demo.contract", {"other": "value"})
+        with self.assertRaises(ToolError):
+            registry.execute("demo.contract", {"message": "valid input"})
+
+    def test_tool_must_not_escalate_manifest_permissions(self):
+        permission_manager = PermissionManager({"capabilities": {}})
+        registry = ToolRegistry(permission_manager)
+        definition = ToolDefinition(
+            id="demo.bad", plugin_id="demo", description="test", handler=lambda _data, _ctx: None,
+            permissions=("filesystem.write",),
+        )
+        from core.exceptions import PluginError
+        with self.assertRaises(PluginError):
+            registry.register(definition, declared_permissions={"filesystem.read"})
+
+
+class ModelManagerTests(unittest.TestCase):
+    def test_switch_unloads_previous_model_before_call(self):
+        client = Mock()
+        client.chat.side_effect = ["planner", "executor"]
+        manager = ModelManager(
+            client,
+            {"planner": "planner-local", "executor": "coder-local"},
+            keep_alive="1m",
+        )
+        messages = [{"role": "user", "content": "test"}]
+        self.assertEqual(manager.chat("planner", messages), "planner")
+        self.assertEqual(manager.chat("executor", messages), "executor")
+        client.unload_model.assert_called_once_with("planner-local")
+        self.assertEqual(manager.active_model, "coder-local")
+
+    def test_explicit_load_and_unload(self):
+        client = Mock()
+        manager = ModelManager(client, {"planner": "planner-local", "executor": "coder-local"})
+        manager.load_model("planner")
+        client.load_model.assert_called_once_with("planner-local", keep_alive="2m")
+        self.assertEqual(manager.active_model, "planner-local")
+        manager.unload_model("planner")
+        client.unload_model.assert_called_once_with("planner-local")
+        self.assertIsNone(manager.active_model)
+
+    def test_failed_unload_prevents_model_switch(self):
+        client = Mock()
+        client.chat.return_value = "ok"
+        client.unload_model.side_effect = Exception("unload failed")
+        # OllamaClient unload errors are normally OllamaError; any unexpected
+        # exception is surfaced by this mock to make sure switch never happens.
+        manager = ModelManager(client, {"planner": "p", "executor": "e"})
+        manager.chat("planner", [{"role": "user", "content": "a"}])
+        with self.assertRaises(Exception):
+            manager.chat("executor", [{"role": "user", "content": "b"}])
+        self.assertEqual(client.chat.call_count, 1)
+
+
+class ModelResourceGuardTests(unittest.TestCase):
+    def test_reusing_an_active_model_does_not_repeat_preflight(self):
+        client = Mock()
+        client.chat.return_value = "answer"
+        client.chat_stream.return_value = iter(["token"])
+        manager = ModelManager(client, {"planner": "main"})
+        manager._active_model = "main"
+        with unittest.mock.patch.object(manager, "_check_resource_budget") as guard:
+            self.assertEqual(manager.chat("planner", [{"role": "user", "content": "hi"}]), "answer")
+            self.assertEqual(list(manager.chat_stream("planner", [{"role": "user", "content": "hi"}])), ["token"])
+        guard.assert_not_called()
+
+    def test_model_that_exceeds_available_memory_is_not_sent_to_ollama(self):
+        import psutil
+        client = Mock()
+        client.get_model_size.return_value = 12 * 1024**3
+        manager = ModelManager(client, {"planner": "large-model"})
+        memory = Mock(available=512 * 1024**2)
+        with unittest.mock.patch.object(psutil, "virtual_memory", return_value=memory), \
+             unittest.mock.patch("core.model_manager.subprocess.run", side_effect=FileNotFoundError):
+            with self.assertRaises(ModelError):
+                manager.chat("planner", [{"role": "user", "content": "hello"}])
+        client.chat.assert_not_called()
+
+
+class PluginTests(unittest.TestCase):
+    def test_example_manifest_loads_and_registers_tool(self):
+        root = Path(__file__).resolve().parents[1]
+        policy = PermissionManager({"capabilities": {}})
+        registry = ToolRegistry(policy)
+        manager = PluginManager(
+            root=root,
+            plugin_settings={"plugin_dirs": ["plugins"], "enabled": {"example.echo": True}},
+            tool_registry=registry,
+            event_bus=EventBus(),
+        )
+        loaded = manager.load_enabled_plugins()
+        self.assertIn("example.echo", loaded)
+        self.assertIn("example.echo", {item["id"] for item in registry.list_tools()})
+
+
+class PlannerTests(unittest.TestCase):
+    def test_json_plan_parsing_and_invalid_route_normalization(self):
+        self.assertEqual(Planner._parse_json('{"route":"code","task":"write tests"}')["route"], "code")
+        self.assertIsNone(Planner._parse_json("not json"))
+        planner = Planner(Mock())
+        planner.model_manager.chat.return_value = '{"route":"surprise","final_answer":"hello"}'
+        plan = planner.create_plan("hi", [])
+        self.assertEqual(plan.route, "answer")
+        self.assertEqual(plan.final_answer, "hello")
+
+
+if __name__ == "__main__":
+    unittest.main()

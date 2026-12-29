@@ -1,0 +1,6 @@
+log_level: INFO
+task_workers: 1
+# Conservative defaults for a laptop GPU with limited VRAM.
+ollama_options:
+  num_ctx: 4096
+  num_predict: 1024

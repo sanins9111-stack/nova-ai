@@ -1,0 +1,9 @@
+"""Future UI contract; no graphical frontend is implemented in this release."""
+from __future__ import annotations
+from typing import Protocol
+
+
+class UIInterface(Protocol):
+    def read_user_input(self) -> str: ...
+    def show_assistant_message(self, message: str) -> None: ...
+    def show_status(self, status: str) -> None: ...

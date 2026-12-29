@@ -1,0 +1,30 @@
+# Default-deny. A capability must be granted here AND declared in its plugin manifest.
+capabilities:
+  filesystem.read:
+    allowed: false
+    require_confirmation: true
+    reason: "Read access can expose private files."
+  filesystem.write:
+    allowed: false
+    require_confirmation: true
+    reason: "Write access can modify or overwrite files."
+  process.execute:
+    allowed: false
+    require_confirmation: true
+    reason: "Process execution can change the system."
+  network.access:
+    allowed: false
+    require_confirmation: true
+    reason: "Network access can send data outside this machine."
+  desktop.control:
+    allowed: false
+    require_confirmation: true
+    reason: "Desktop control can interact with visible applications."
+  browser.control:
+    allowed: false
+    require_confirmation: true
+    reason: "Browser control can access websites and logged-in sessions."
+  github.access:
+    allowed: false
+    require_confirmation: true
+    reason: "Repository access may read or change source code."

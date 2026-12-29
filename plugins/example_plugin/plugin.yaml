@@ -1,0 +1,12 @@
+name: "NOVA Example Echo Plugin"
+id: "example.echo"
+version: "0.1.0"
+description: "A harmless example tool showing the NOVA plugin registration contract."
+repository: null
+license: "MIT"
+entrypoint: "plugin.py:create_plugin"
+dependencies: []
+capabilities:
+  - "demo.echo"
+permissions: []
+enabled: true

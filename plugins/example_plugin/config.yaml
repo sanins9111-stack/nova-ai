@@ -1,0 +1,2 @@
+# Plugin-specific settings, passed to the factory/PluginContext.
+default_message: "NOVA example plugin is ready"

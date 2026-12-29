@@ -1,0 +1,29 @@
+NOVA AI — Windows Desktop 0.3.0
+
+Core
+- main.py: runtime assembly and CLI/doctor entry points
+- api.py: authenticated local FastAPI + SSE transport
+- desktop_backend.py: hidden PyInstaller sidecar entry point
+- nova-backend.spec: PyInstaller spec for one-file sidecar
+- core/: Router, Planner, Executor, ModelManager, OllamaClient, plugins, permission broker/manager, SQLite and task handling
+- interfaces/: plugin/tool/model/adapter protocols and contracts
+- plugins/, adapters/, schemas/, configs/: preserved extension architecture and existing configuration
+
+Desktop and UI
+- frontend/: React + TypeScript + Vite + Tailwind CSS 4
+- src-tauri/: Tauri 2 Rust host, shell sidecar lifecycle, NSIS bundler config, capabilities and icons
+
+CI
+- .github/workflows/tests.yml
+- .github/workflows/build-windows.yml
+
+Documentation and tests
+- docs/INSTALL_WINDOWS.md
+- docs/ARCHITECTURE_DESKTOP.md
+- docs/plugin_contract.md
+- docs/CHANGES.md
+- docs/REMOVED_FILES.md
+- docs/TEST_REPORT.md
+- tests/: existing tests plus Router, API security/context/model-role selection, orderly shutdown, Ollama metadata timeout, resource guard, permission broker and plugin schema tests
+
+No legacy gateway source file was deleted from the active tree during this change. The two old Cherry/Gateway paths were only found inside the preserved nested backup/NOVA_AI_original.zip.

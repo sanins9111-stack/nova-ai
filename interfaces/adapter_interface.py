@@ -1,0 +1,13 @@
+"""Base protocol for future adapters wrapping ready-made external projects."""
+from __future__ import annotations
+from typing import Any, Mapping, Protocol
+
+
+class AdapterInterface(Protocol):
+    adapter_id: str
+    version: str
+
+    def initialize(self, config: Mapping[str, Any]) -> None: ...
+    def healthcheck(self) -> bool: ...
+    def invoke(self, operation: str, payload: Mapping[str, Any]) -> Mapping[str, Any]: ...
+    def close(self) -> None: ...
