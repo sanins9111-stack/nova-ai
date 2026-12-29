@@ -472,12 +472,19 @@ class MCPServerManager:
                 raise MCPManagerError("MCP server not found.")
             client = self.clients.pop(server_id, None)
             ids = self.tool_ids.pop(server_id, {})
+        close_error = None
         if client:
-            client.close()
+            try:
+                client.close()
+            except Exception as exc:
+                close_error = str(exc)
+                self.logger.warning("MCP transport close failed for %s: %s", server_id, exc)
+        # Registry cleanup must happen even if the child process or HTTP session
+        # fails to close cleanly; stale dynamic tools must never remain callable.
         for tool_id in ids.values():
             self.unregister_tool(tool_id)
         with self.lock:
-            rec.update(status="stopped", error=None, tools=[], connected_at=None)
+            rec.update(status="stopped", error=close_error, tools=[], connected_at=None)
             self._log(server_id, "Disconnected; removed " + str(len(ids)) + " dynamic tools.")
         return self.summary(server_id)
 
