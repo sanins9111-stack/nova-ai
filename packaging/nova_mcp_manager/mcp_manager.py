@@ -596,6 +596,7 @@ class MCPServerManager:
             shutil.rmtree(stage, ignore_errors=True)
 
     def _inspect_project(self, source_id: str, root: Path) -> dict[str, Any]:
+        pyproject = root / "pyproject.toml"
         files = [str(x.relative_to(root)).replace("\\", "/") for x in root.rglob("*") if x.is_file()]
         if len(files) > 20000:
             raise MCPManagerError("Project contains too many files.")
