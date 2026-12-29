@@ -659,11 +659,20 @@ class MCPServerManager:
             suggestions.append({"id": root.name.lower().replace(" ", "-")[:48], "name": root.name,
                 "description": description, "transport": "stdio", "runtime": "python", "command": "python",
                 "args": suggestion_args, "source_dir": str(root), "cwd": str(root)})
+        license_files = [x for x in files if Path(x).name.lower() in {"license", "license.txt", "copying"}]
+        license_preview = {}
+        for name in license_files[:4]:
+            try:
+                license_path = root / name
+                if license_path.stat().st_size <= 16 * 1024:
+                    license_preview[name] = license_path.read_text(encoding="utf-8", errors="replace")[:4000]
+            except OSError:
+                continue
         return {"source_id": source_id, "source_dir": str(root), "project_name": root.name,
             "file_count": len(files), "sample_files": files[:80], "config_candidates": configs,
             "suggestions": suggestions, "has_requirements": requirements.is_file(),
             "has_pyproject": (root / "pyproject.toml").is_file(), "detected_python_mcp": has_mcp,
-            "license_files": [x for x in files if Path(x).name.lower() in {"license", "license.txt", "copying"}],
+            "license_files": license_files, "license_preview": license_preview,
             "message": "Extracted for review only. No command ran and no dependency was installed."}
 
     def configure_imported_source(self, source_id: str, config: Mapping[str, Any]) -> dict[str, Any]:
