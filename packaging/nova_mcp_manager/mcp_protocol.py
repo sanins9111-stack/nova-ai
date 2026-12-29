@@ -362,7 +362,7 @@ class StdioMCPClient(MCPClient):
         if process is None:
             return
         try:
-            if process.stdin:
+            if process.stdin and not process.stdin.closed:
                 process.stdin.close()
             process.wait(timeout=4)
         except Exception:
@@ -375,6 +375,16 @@ class StdioMCPClient(MCPClient):
                     process.wait(timeout=2)
                 except Exception:
                     pass
+        # Always close the parent's pipe handles, even if the child already exited.
+        for stream in (process.stdin, process.stdout, process.stderr):
+            try:
+                if stream is not None and not stream.closed:
+                    stream.close()
+            except Exception:
+                pass
+        for reader in (self._stdout_thread, self._stderr_thread):
+            if reader is not None and reader.is_alive():
+                reader.join(timeout=0.5)
         self.process = None
         self.tools = []
 
