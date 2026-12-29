@@ -8,7 +8,7 @@ from .bridge import MCPBridge
 from interfaces.plugin_interface import PluginContext, ToolDefinition
 
 
-def _safe_schema(value: Any) -> dict[str, Any]:
+def _safe_schema(value: Any, *, root: bool = False) -> dict[str, Any]:
     """Keep the JSON-Schema subset NOVA's ToolRegistry validates."""
     allowed = {
         "type", "required", "properties", "items", "enum", "minimum", "maximum",
@@ -22,7 +22,7 @@ def _safe_schema(value: Any) -> dict[str, Any]:
         result["properties"] = {str(key): _safe_schema(item) for key, item in properties.items() if isinstance(item, dict)}
     if isinstance(result.get("items"), dict):
         result["items"] = _safe_schema(result["items"])
-    if "type" not in result:
+    if root and "type" not in result:
         result["type"] = "object"
     return result
 
@@ -49,7 +49,7 @@ class PresentationStudioPlugin:
             upstream_name = str(item["name"])
             tool_id = "presentation.studio." + re.sub(r"[^a-zA-Z0-9_.-]", "_", upstream_name)
             description = str(item.get("description") or f"Chuk PowerPoint operation: {upstream_name}")
-            schema = _safe_schema(item.get("input_schema") or item.get("inputSchema"))
+            schema = _safe_schema(item.get("input_schema") or item.get("inputSchema"), root=True)
             permissions = _tool_permissions(upstream_name)
 
             def handler(data, _tool_context, engine_tool=upstream_name):
