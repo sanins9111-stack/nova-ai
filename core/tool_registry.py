@@ -96,6 +96,10 @@ class ToolRegistry:
         self._tools[definition.id] = definition
         self.logger.info("Registered tool %s from plugin %s", definition.id, definition.plugin_id)
 
+    def unregister(self, tool_id: str) -> None:
+        """Remove one dynamically registered tool, for example when an MCP server disconnects."""
+        self._tools.pop(tool_id, None)
+
     def unregister_plugin(self, plugin_id: str) -> None:
         """Remove every tool owned by a plugin when it is disabled or removed."""
         for tool_id in [key for key, value in self._tools.items() if value.plugin_id == plugin_id]:
