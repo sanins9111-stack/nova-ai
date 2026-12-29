@@ -22,7 +22,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: nova-mcp-manager-\${{ github.ref }}
+  group: nova-mcp-manager
   cancel-in-progress: true
 
 jobs:
