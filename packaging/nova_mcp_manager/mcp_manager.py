@@ -341,11 +341,11 @@ class MCPServerManager:
                 return self.summary(server_id)
             cfg = rec["config"]
             perms = self._required_permissions(cfg)
-            self._authorize("mcp.connect." + server_id, perms)
             rec.update(status="connecting", error=None)
             self._log(server_id, "Connecting over " + cfg["transport"] + ".")
         client: MCPClient | None = None
         try:
+            self._authorize("mcp.connect." + server_id, perms)
             timeout = cfg["timeout_seconds"]
             if cfg["transport"] == "stdio":
                 command, cwd, env = self._build_stdio(cfg)
