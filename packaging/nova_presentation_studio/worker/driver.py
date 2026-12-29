@@ -83,6 +83,7 @@ async def _serve(engine_host: Path, data_dir: Path, start_timeout: int) -> int:
                 line = await asyncio.to_thread(sys.stdin.readline)
                 if not line:
                     break
+                request: dict[str, Any] = {}
                 try:
                     request = json.loads(line)
                     request_id = request.get("id")
