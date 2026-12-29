@@ -469,10 +469,14 @@ class StreamableHTTPMCPClient(MCPClient):
         self.connected = False
         if self.session_id:
             try:
+                close_headers = dict(self.headers)
+                close_headers["MCP-Session-Id"] = self.session_id
+                if self.protocol_version and self.protocol_version != CURRENT_PROTOCOL:
+                    close_headers["MCP-Protocol-Version"] = self.protocol_version
                 request = urllib.request.Request(
                     self.url,
                     data=b"",
-                    headers={"MCP-Session-Id": self.session_id},
+                    headers=close_headers,
                     method="DELETE",
                 )
                 with urllib.request.urlopen(request, timeout=min(self.timeout, 3.0)):
