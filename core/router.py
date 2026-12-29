@@ -264,11 +264,11 @@ class Router:
                         try:
                             result = self.executor.execute_task(plan.task or request)
                             final = self.planner.finalize(request, result, "executor")
-                    except Exception as exc:
-                        if installed is not None and self.planner.model_manager.model_roles.get("planner") not in installed:
-                            raise
-                        self.logger.exception("Executor failed during non-streaming request; trying Planner fallback.")
-                        final = "".join(self.planner.stream_answer(request)).strip()
+                        except Exception as exc:
+                            if installed is not None and self.planner.model_manager.model_roles.get("planner") not in installed:
+                                raise
+                            self.logger.exception("Executor failed during non-streaming request; trying Planner fallback.")
+                            final = "".join(self.planner.stream_answer(request)).strip()
                 else:
                     final = "".join(self.planner.stream_answer(request)).strip()
             elif route == "tool":
