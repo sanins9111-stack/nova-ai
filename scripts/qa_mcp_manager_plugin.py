@@ -227,7 +227,7 @@ def main() -> int:
                 raise RuntimeError("pptx_create failed: " + create_message)
 
             layout_text = call("pptx_list_layouts", {})
-            match = re.search(r"(?m)^\\s*(\\d+):\\s+Title and Content", layout_text)
+            match = re.search(r"(?m)^\s*(\d+):\s+Title and Content", layout_text)
             content_layout = int(match.group(1)) if match else 1
 
             slides = [
