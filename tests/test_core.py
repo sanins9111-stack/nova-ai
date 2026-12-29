@@ -216,6 +216,18 @@ class DynamicPluginLifecycleTests(unittest.TestCase):
         self.assertEqual(installed["id"], "test.zipped")
         self.assertEqual(self.manager.scan()[0]["id"], "test.zipped")
 
+    def test_enabled_plugin_is_reloaded_by_new_manager(self):
+        self._write_plugin(self.plugin_root / "reloadable")
+        self.manager.scan()
+        self.manager.enable("test.dynamic")
+        second_registry = ToolRegistry(PermissionManager({"capabilities": {}}))
+        second = PluginManager(
+            root=self.root, plugin_settings={"plugin_dirs": ["plugins"]},
+            tool_registry=second_registry, event_bus=EventBus(),
+        )
+        self.assertIn("test.dynamic", second.load_enabled_plugins())
+        self.assertIn("test.dynamic.run", {x["id"] for x in second_registry.list_tools()})
+
     def test_plugin_enablement_is_persisted(self):
         import json
         self._write_plugin(self.plugin_root / "persistent")
