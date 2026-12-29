@@ -33,6 +33,10 @@ class MCPTimeoutError(TimeoutError):
     """Raised when an MCP server does not answer within its configured timeout."""
 
 
+class MCPTransportError(MCPProtocolError):
+    """Raised when the underlying process or network transport is no longer usable."""
+
+
 def _meta(protocol: str) -> dict[str, Any]:
     return {
         "io.modelcontextprotocol/protocolVersion": protocol,
@@ -312,7 +316,7 @@ class StdioMCPClient(MCPClient):
         self.start_process()
         process = self.process
         if process is None or process.stdin is None or not self.running:
-            raise MCPProtocolError("MCP stdio process is not running.")
+            raise MCPTransportError("MCP stdio process is not running.")
         request_id = int(message["id"])
         target: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=1)
         with self._pending_lock:
@@ -321,7 +325,7 @@ class StdioMCPClient(MCPClient):
             process.stdin.write(json.dumps(message, ensure_ascii=False, separators=(",", ":")) + "\n")
             process.stdin.flush()
         except (BrokenPipeError, OSError) as exc:
-            raise MCPProtocolError("Could not write to MCP server stdin: " + str(exc)) from exc
+            raise MCPTransportError("Could not write to MCP server stdin: " + str(exc)) from exc
         try:
             try:
                 response = target.get(timeout=timeout or self.timeout)
@@ -343,7 +347,7 @@ class StdioMCPClient(MCPClient):
             process.stdin.write(json.dumps(message, ensure_ascii=False, separators=(",", ":")) + "\n")
             process.stdin.flush()
         except (BrokenPipeError, OSError) as exc:
-            raise MCPProtocolError("Could not write MCP notification: " + str(exc)) from exc
+            raise MCPTransportError("Could not write MCP notification: " + str(exc)) from exc
 
     def close(self) -> None:
         process = self.process
@@ -449,9 +453,11 @@ class StreamableHTTPMCPClient(MCPClient):
                 self.session_id = None
             if isinstance(detail, dict) and detail.get("error"):
                 return detail
-            raise MCPProtocolError("MCP HTTP request returned HTTP " + str(exc.code) + ".") from exc
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            raise MCPProtocolError("MCP HTTP connection failed: " + str(exc)) from exc
+            raise MCPTransportError("MCP HTTP request returned HTTP " + str(exc.code) + ".") from exc
+        except TimeoutError as exc:
+            raise MCPTimeoutError("MCP HTTP request timed out.") from exc
+        except (urllib.error.URLError, OSError) as exc:
+            raise MCPTransportError("MCP HTTP connection failed: " + str(exc)) from exc
 
     def _send_request(self, message: dict[str, Any], timeout: float | None = None) -> dict[str, Any]:
         return self._http(message, timeout=timeout)
