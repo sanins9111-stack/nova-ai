@@ -169,8 +169,8 @@ class MCPClient(ABC):
                         + "Advertised versions: " + ", ".join(str(item) for item in (versions if isinstance(versions, list) else []))
                     )
                 result_type = result.get("resultType")
-                if result_type not in (None, "complete"):
-                    raise MCPProtocolError("MCP server discovery returned an unsupported result type.")
+                if result_type != "complete":
+                    raise MCPProtocolError("Modern MCP discovery response is missing resultType=complete.")
                 meta = result.get("_meta") if isinstance(result.get("_meta"), dict) else {}
                 self.protocol_version = CURRENT_PROTOCOL
                 self.server_info = meta.get("io.modelcontextprotocol/serverInfo") or result.get("serverInfo") or result.get("server_info") or {}
