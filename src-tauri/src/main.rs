@@ -94,7 +94,7 @@ fn start_backend<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<Backend
     let port_arg = port.to_string();
     let command = app
         .shell()
-        .sidecar("binaries/nova-backend")?
+        .sidecar("nova-backend")?
         .args(["--host", "127.0.0.1", "--port", port_arg.as_str()])
         .env("NOVA_DATA_DIR", data_dir.as_os_str())
         .env("NOVA_API_TOKEN", token.as_str())
