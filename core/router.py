@@ -90,7 +90,16 @@ class Router:
         if not callable(selector):
             return None
         try:
-            return selector(task, self.tool_registry.describe_tools())
+            selected = selector(task, self.tool_registry.describe_tools())
+            if (
+                not isinstance(selected, dict)
+                or not isinstance(selected.get("tool_name"), str)
+                or not isinstance(selected.get("tool_input"), dict)
+            ):
+                return None
+            if selected["tool_name"] not in {item["id"] for item in self.tool_registry.describe_tools()}:
+                return None
+            return selected
         except Exception as exc:
             self.logger.warning("Executor tool selection failed; continuing with code generation: %s", exc)
             return None
