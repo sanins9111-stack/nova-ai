@@ -160,6 +160,167 @@ export default function App() {
     } catch (error) { setNotice(`باز کردن پوشه افزونه‌ها ناموفق بود: ${String(error)}`); }
   }
 
+
+  async function loadMcpManager() {
+    try {
+      const pair = await Promise.all([apiFetch("/api/mcp/runtime"), apiFetch("/api/mcp/servers")]);
+      if (!pair[0].ok) throw new Error(await pair[0].text());
+      if (!pair[1].ok) throw new Error(await pair[1].text());
+      const runtimeData = await pair[0].json();
+      const serverData = await pair[1].json();
+      setMcpRuntime(runtimeData);
+      setMcpServers(serverData.servers || []);
+      setPluginTools(serverData.tools || []);
+    } catch (error) {
+      setMcpRuntime({});
+      setNotice("MCP Manager در دسترس نیست؛ ابتدا افزونهٔ NOVA MCP Manager را فعال کنید. " + String(error));
+    }
+  }
+
+  async function importMcpJsonConfig() {
+    let payload: any;
+    try { payload = JSON.parse(mcpJsonConfig); }
+    catch (error) { setNotice("JSON تنظیمات MCP معتبر نیست: " + String(error)); return; }
+    setMcpBusy(true);
+    try {
+      const response = await apiFetch("/api/mcp/servers/import-config", {
+        method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+      });
+      if (!response.ok) throw new Error(await response.text());
+      const data = await response.json();
+      await loadMcpManager();
+      setNotice((data.added?.length || 0) + " پیکربندی سرور MCP ذخیره شد؛ هیچ سروری هنوز اجرا نشده است.");
+    } catch (error) { setNotice("واردکردن تنظیمات MCP ناموفق بود: " + String(error)); }
+    finally { setMcpBusy(false); }
+  }
+
+  async function connectMcpServer(server: any) {
+    const command = server.transport === "stdio"
+      ? String(server.config?.command || "") + " " + (server.config?.args || []).join(" ")
+      : String(server.config?.url || "");
+    const permissions = (server.permissions || []).join("، ") || "بدون مجوز اضافی";
+    const prompt = "اجرای/اتصال سرور MCP «" + server.name + "» تأیید شود؟\\n\\nTransport: " +
+      server.transport + "\\nCommand/URL: " + command + "\\nPermissions: " + permissions +
+      "\\n\\nکد سرور با هویت همین کاربر سیستم اجرا خواهد شد.";
+    if (!window.confirm(prompt)) return;
+    setMcpBusy(true);
+    try {
+      const response = await apiFetch("/api/mcp/servers/" + encodeURIComponent(server.id) + "/connect", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirmed: true }),
+      });
+      if (!response.ok) throw new Error(await response.text());
+      const data = await response.json();
+      setNotice("اتصال برقرار شد؛ " + (data.server?.tool_count ?? 0) + " ابزار در Tool Registry ثبت شد.");
+      await loadMcpManager();
+    } catch (error) {
+      setNotice("اتصال MCP ناموفق بود: " + String(error));
+      await loadMcpManager();
+    } finally { setMcpBusy(false); }
+  }
+
+  async function mcpServerAction(serverId: string, action: "disconnect" | "restart" | "test" | "delete" | "logs") {
+    if (action === "delete" && !window.confirm("تنظیمات این سرور، فایل پروژهٔ واردشده و Runtime مخصوص آن حذف شود؟")) return;
+    if (action === "restart" && !window.confirm("سرور متوقف و دوباره اجرا شود؟")) return;
+    setMcpBusy(true);
+    try {
+      let response: Response;
+      if (action === "logs") {
+        response = await apiFetch("/api/mcp/servers/" + encodeURIComponent(serverId) + "/logs");
+      } else {
+        const method = action === "delete" ? "DELETE" : "POST";
+        response = await apiFetch("/api/mcp/servers/" + encodeURIComponent(serverId) + "/" + action, {
+          method,
+          ...(action === "restart" ? {
+            headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirmed: true })
+          } : {}),
+        });
+      }
+      if (!response.ok) throw new Error(await response.text());
+      const data = await response.json();
+      if (action === "logs") setMcpLogs((old) => ({ ...old, [serverId]: data.lines || [] }));
+      else if (action === "test") setNotice(data.ok ? "آزمون MCP موفق بود." : "آزمون MCP: " + (data.message || "ناموفق"));
+      else setNotice(action === "disconnect" ? "سرور قطع شد و ابزارهای آن از Registry حذف شدند."
+        : action === "restart" ? "سرور دوباره راه‌اندازی شد." : "سرور حذف شد.");
+      await loadMcpManager();
+    } catch (error) { setNotice("عملیات MCP ناموفق بود: " + String(error)); }
+    finally { setMcpBusy(false); }
+  }
+
+  async function setMcpAutostart(serverId: string, enabled: boolean) {
+    try {
+      const response = await apiFetch("/api/mcp/servers/" + encodeURIComponent(serverId) + "/autostart", {
+        method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled }),
+      });
+      if (!response.ok) throw new Error(await response.text());
+      await loadMcpManager();
+    } catch (error) { setNotice("ذخیرهٔ اجرای خودکار ناموفق بود: " + String(error)); }
+  }
+
+  async function importMcpProjectZip(file?: File) {
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith(".zip")) {
+      setNotice("فقط ZIP پروژهٔ MCP پذیرفته می‌شود."); return;
+    }
+    setMcpBusy(true);
+    try {
+      const response = await apiFetch("/api/mcp/projects/import-zip", {
+        method: "PUT", headers: { "Content-Type": "application/zip" }, body: file,
+      });
+      if (!response.ok) throw new Error(await response.text());
+      const data = await response.json();
+      setMcpProjectReview(data);
+      const suggestion = data.suggestions?.[0] || {
+        id: String(data.project_name || "imported-mcp").toLowerCase().replace(/[^a-z0-9_.-]+/g, "-"),
+        name: data.project_name || "Imported MCP project", transport: "stdio",
+        runtime: data.detected_python_mcp ? "python" : "system",
+        command: data.detected_python_mcp ? "python" : "", args: [], cwd: data.source_dir,
+        permissions: [], autostart: false,
+      };
+      delete suggestion.source_dir;
+      setMcpProjectConfig(JSON.stringify(suggestion, null, 2));
+      setNotice("ZIP فقط استخراج و تحلیل شد؛ هیچ کد یا وابستگی اجرا/نصب نشده است.");
+    } catch (error) { setNotice("بررسی ZIP ناموفق بود: " + String(error)); }
+    finally { setMcpBusy(false); }
+  }
+
+  async function configureImportedMcpProject() {
+    if (!mcpProjectReview) return;
+    let config: any;
+    try { config = JSON.parse(mcpProjectConfig); }
+    catch (error) { setNotice("JSON پیکربندی پروژه معتبر نیست: " + String(error)); return; }
+    setMcpBusy(true);
+    try {
+      const response = await apiFetch("/api/mcp/projects/" + encodeURIComponent(mcpProjectReview.source_id) + "/configure", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ config }),
+      });
+      if (!response.ok) throw new Error(await response.text());
+      setMcpProjectReview(null);
+      await loadMcpManager();
+      setNotice("پیکربندی سرور ثبت شد. برای اجرا، دکمهٔ اتصال و تأیید را انتخاب کنید.");
+    } catch (error) { setNotice("ثبت پیکربندی پروژه ناموفق بود: " + String(error)); }
+    finally { setMcpBusy(false); }
+  }
+
+  async function installMcpDependencies(server: any) {
+    const prompt = "وابستگی‌های Python برای «" + server.name + "» در Runtime جداگانه نصب شوند؟\\n\\n" +
+      "این کار به اینترنت و مجوز process.execute نیاز دارد؛ ابتدا requirements.txt را بررسی کنید.";
+    if (!window.confirm(prompt)) return;
+    setMcpBusy(true);
+    try {
+      const response = await apiFetch("/api/mcp/servers/" + encodeURIComponent(server.id) + "/install-dependencies", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirmed: true }),
+      });
+      if (!response.ok) throw new Error(await response.text());
+      setNotice("وابستگی‌ها در Runtime مستقل این سرور نصب شدند.");
+      await loadMcpManager();
+    } catch (error) { setNotice("نصب وابستگی‌ها ناموفق بود: " + String(error)); }
+    finally { setMcpBusy(false); }
+  }
+
   async function loadStatus() {
     try {
       const [conversationResponse, statusResponse] = await Promise.all([
