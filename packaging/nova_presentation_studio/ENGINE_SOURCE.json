@@ -1,0 +1,9 @@
+{
+  "repository": "https://github.com/IBM-Labs/chuk-mcp-pptx",
+  "original_repository_url": "https://github.com/IBM/chuk-mcp-pptx",
+  "commit": "b4cf39f924bfaa5e5086f8837913e8a97088292a",
+  "version": "0.4.1",
+  "license": "Apache-2.0",
+  "packaged_from": "src/chuk_mcp_pptx",
+  "private_runtime": "CPython 3.11 x64 embeddable"
+}
