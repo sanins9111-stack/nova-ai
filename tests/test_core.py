@@ -140,7 +140,8 @@ class ModelResourceGuardTests(unittest.TestCase):
         client.get_model_size.return_value = 12 * 1024**3
         manager = ModelManager(client, {"planner": "large-model"})
         memory = Mock(available=512 * 1024**2)
-        with unittest.mock.patch.object(psutil, "virtual_memory", return_value=memory), \
+        with unittest.mock.patch.object(psutil, "virtual_memory", return_value=memory), \\
+             unittest.mock.patch.object(psutil, "swap_memory", return_value=Mock(free=0)), \\
              unittest.mock.patch("core.model_manager.subprocess.run", side_effect=FileNotFoundError):
             with self.assertRaises(ModelError):
                 manager.chat("planner", [{"role": "user", "content": "hello"}])
