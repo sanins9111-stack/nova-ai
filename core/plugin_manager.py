@@ -207,7 +207,7 @@ class PluginManager:
         finally: shutil.rmtree(stage,ignore_errors=True)
 
     def shutdown(self):
-        """Stop plugin-owned child processes without changing persisted enablement."""
+        """Stop plugin-owned processes and unregister runtime state without changing saved enablement."""
         for pid, instance in list(self.instances.items()):
             stop = getattr(instance, "shutdown", None)
             if callable(stop):
@@ -215,6 +215,15 @@ class PluginManager:
                     stop()
                 except Exception:
                     self.log.exception("Plugin shutdown failed: %s", pid)
+            self.registry.unregister_plugin(pid)
+            module_name = self.modules.pop(pid, None)
+            self.instances.pop(pid, None)
+            if module_name:
+                self._remove_module_tree(module_name)
+            item = self.states.get(pid)
+            if item:
+                item.update(enabled=bool(self.enabled.get(pid, False)),
+                            status="ready" if self.enabled.get(pid, False) else "disabled")
 
     def remove(self,pid):
         item=self.states.get(pid)
