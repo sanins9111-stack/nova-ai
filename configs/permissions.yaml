@@ -32,3 +32,12 @@ capabilities:
     allowed: false
     require_confirmation: true
     reason: "Repository access may read or change source code."
+
+  user_data.access:
+    allowed: false
+    require_confirmation: true
+    reason: "Access to user data requires explicit approval."
+  nova.tools:
+    allowed: false
+    require_confirmation: true
+    reason: "Calling other NOVA tools requires explicit approval."
