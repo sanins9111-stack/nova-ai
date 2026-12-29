@@ -67,10 +67,13 @@ async def run_qa(engine_host: Path, data_dir: Path, output: Path, report_path: P
         cwd=str(data_dir.resolve()),
     )
 
+    print("QA: starting local Chuk MCP stdio server", flush=True)
     async with stdio_client(params) as (read_stream, write_stream):
         async with ClientSession(read_stream, write_stream) as session:
-            await session.initialize()
-            listed = await session.list_tools()
+            await asyncio.wait_for(session.initialize(), timeout=90)
+            print("QA: MCP session initialized", flush=True)
+            listed = await asyncio.wait_for(session.list_tools(), timeout=60)
+            print(f"QA: discovered {len(listed.tools)} MCP tools", flush=True)
             tools = {item.name: item for item in listed.tools}
             required = {
                 "pptx_create", "pptx_list_layouts", "pptx_add_slide_with_layout",
@@ -83,10 +86,16 @@ async def run_qa(engine_host: Path, data_dir: Path, output: Path, report_path: P
                 raise RuntimeError(f"Chuk engine is missing required tools: {missing}")
 
             async def call(name: str, arguments: dict[str, Any] | None = None) -> str:
-                return _text(await session.call_tool(name, arguments or {}))
+                print(f"QA: calling {name}", flush=True)
+                result = await asyncio.wait_for(
+                    session.call_tool(name, arguments or {}),
+                    timeout=90,
+                )
+                return _text(result)
 
             presentation_name = "NOVA-Solar-System-FA"
             await call("pptx_create", {"name": presentation_name, "theme": "dark-violet"})
+            print("QA: presentation created", flush=True)
             await call("nova_pptx_set_widescreen", {"width_inches": 13.333, "height_inches": 7.5})
             layouts_text = await call("pptx_list_layouts")
             layout_map: dict[str, int] = {}
