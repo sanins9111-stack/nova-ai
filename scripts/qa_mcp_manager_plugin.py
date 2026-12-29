@@ -341,10 +341,16 @@ def main() -> int:
             report["checks"]["sixteen_by_nine_geometry"] = is_16_9
             report["checks"]["upstream_default_four_by_three"] = is_4_3
             report["checks"]["layout_overlap_analysis_completed"] = True
-            issue_match = re.search(r"Total slides with issues:\\s*(\\d+)", analysis)
-            reported_issue_slides = int(issue_match.group(1)) if issue_match else None
+            issue_match = re.search(r"Total slides with issues:\s*(\d+)", analysis)
+            slide_inspections_clean = all("No layout issues detected" in value for value in slide_inspections)
+            reported_issue_slides = int(issue_match.group(1)) if issue_match else (
+                0 if "No layout issues detected in presentation" in analysis else None
+            )
             report["deck"]["layout_issue_slides"] = reported_issue_slides
-            report["checks"]["layout_analysis_reports_zero_issues"] = reported_issue_slides == 0
+            report["checks"]["slide_inspections_report_zero_issues"] = slide_inspections_clean
+            report["checks"]["layout_analysis_reports_zero_issues"] = (
+                reported_issue_slides == 0 and slide_inspections_clean
+            )
             report["checks"]["layout_analysis_report_available"] = bool(analysis)
 
             manager.disconnect_server("chuk-pptx")
