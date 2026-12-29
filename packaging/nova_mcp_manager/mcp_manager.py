@@ -156,6 +156,10 @@ class MCPServerManager:
             parsed = urlparse(url)
             if parsed.scheme not in {"http", "https"} or not parsed.netloc:
                 raise MCPManagerError("Streamable HTTP requires an http:// or https:// URL.")
+            if parsed.username or parsed.password:
+                raise MCPManagerError("Do not embed credentials in URLs; use a secret environment reference in headers.")
+            if parsed.scheme == "http" and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
+                raise MCPManagerError("Remote Streamable HTTP servers must use HTTPS. Plain HTTP is allowed only on loopback.")
             headers = cfg.get("headers", {})
             if not isinstance(headers, dict):
                 raise MCPManagerError("headers must be an object.")
