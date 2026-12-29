@@ -619,10 +619,26 @@ class MCPServerManager:
                 pass
         if has_mcp and pyfiles and not suggestions:
             entry = next((name for name in ("server.py", "main.py", "app.py") if name in files), None)
+            suggestion_args = [entry] if entry else []
+            description = "Python MCP dependency detected; confirm the entry point before execution."
+            if pyproject.is_file():
+                try:
+                    with pyproject.open("rb") as stream:
+                        project_data = tomllib.load(stream)
+                    scripts = project_data.get("project", {}).get("scripts", {})
+                    for script_name, target_spec in scripts.items():
+                        module_name, separator, function_name = str(target_spec).partition(":")
+                        function_name = function_name.split("[", 1)[0].strip()
+                        if separator and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", module_name) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", function_name):
+                            wrapper = "import importlib; getattr(importlib.import_module(" + repr(module_name) + "), " + repr(function_name) + ")()"
+                            suggestion_args = ["-c", wrapper, "stdio"]
+                            description = "Detected Python console entry point '" + str(script_name) + "' in pyproject.toml."
+                            break
+                except Exception:
+                    pass
             suggestions.append({"id": root.name.lower().replace(" ", "-")[:48], "name": root.name,
-                "description": "Python MCP dependency detected; confirm the entry point before execution.",
-                "transport": "stdio", "runtime": "python", "command": "python",
-                "args": [entry] if entry else [], "source_dir": str(root), "cwd": str(root)})
+                "description": description, "transport": "stdio", "runtime": "python", "command": "python",
+                "args": suggestion_args, "source_dir": str(root), "cwd": str(root)})
         return {"source_id": source_id, "source_dir": str(root), "project_name": root.name,
             "file_count": len(files), "sample_files": files[:80], "config_candidates": configs,
             "suggestions": suggestions, "has_requirements": requirements.is_file(),
@@ -662,13 +678,18 @@ class MCPServerManager:
             raise MCPManagerError("Only imported Python MCP projects are eligible.")
         root = Path(cfg["source_dir"]).resolve()
         requirements = root / "requirements.txt"
-        if not requirements.is_file():
-            raise MCPManagerError("No requirements.txt found. Configure dependencies manually.")
+        pyproject = root / "pyproject.toml"
+        if not requirements.is_file() and not pyproject.is_file():
+            raise MCPManagerError("No requirements.txt or pyproject.toml found. Configure dependencies manually.")
         self._authorize("mcp.install-dependencies." + server_id, ["process.execute", "network.access"])
         python = self._private_runtime_copy(server_id)
         target = python.parent / "Lib" / "site-packages"
-        args = [str(python), "-m", "pip", "install", "--disable-pip-version-check",
-                "--no-warn-script-location", "--target", str(target), "-r", str(requirements)]
+        base_args = [str(python), "-m", "pip", "install", "--disable-pip-version-check",
+                     "--no-warn-script-location", "--target", str(target)]
+        if pyproject.is_file():
+            args = [*base_args, str(root)]
+        else:
+            args = [*base_args, "-r", str(requirements)]
         self._log(server_id, "Installing approved dependencies into an isolated runtime.")
         try:
             result = subprocess.run(args, cwd=str(root), capture_output=True, text=True, timeout=900,
