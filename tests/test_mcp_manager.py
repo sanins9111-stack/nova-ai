@@ -18,6 +18,9 @@ PACKAGE_ROOT = ROOT / "packaging"
 if str(PACKAGE_ROOT) not in sys.path:
     sys.path.insert(0, str(PACKAGE_ROOT))
 
+from core.executor import Executor
+from core.router import Router
+from types import SimpleNamespace
 from core.permission_manager import PermissionManager
 from core.tool_registry import ToolRegistry
 from interfaces.plugin_interface import PluginContext
