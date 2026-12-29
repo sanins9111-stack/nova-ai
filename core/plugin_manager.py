@@ -20,11 +20,18 @@ class PluginManager:
         self.root=root.resolve(); self.settings=plugin_settings; self.registry=tool_registry
         self.events=event_bus; self.log=logger or logging.getLogger(__name__)
         self.enabled=dict(plugin_settings.get("enabled",{})); self.modules={}; self.states={}
+        local=Path(os.getenv("LOCALAPPDATA",str(Path.home()/"AppData/Local")))
+        self.state_path=local/"NOVA_AI"/"plugin_state.json"
+        try:
+            saved=json.loads(self.state_path.read_text(encoding="utf-8"))
+            if isinstance(saved,dict) and isinstance(saved.get("enabled"),dict):
+                self.enabled.update({str(k):bool(v) for k,v in saved["enabled"].items()})
+        except (OSError,ValueError,TypeError):
+            pass
         roots=[]
         for item in plugin_settings.get("plugin_dirs",["plugins"]):
             p=Path(str(item)).expanduser()
             roots.append((p if p.is_absolute() else self.root/p).resolve())
-        local=Path(os.getenv("LOCALAPPDATA",str(Path.home()/"AppData/Local")))
         roots.append((local/"NOVA_AI"/"plugins").resolve())
         executable_root = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else self.root.parent
         roots.append((executable_root / "plugins").resolve())
@@ -77,6 +84,13 @@ class PluginManager:
 
     def list(self): return [dict(v) for v in sorted(self.states.values(),key=lambda x:x["id"])]
 
+    def _save_state(self):
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        temporary=self.state_path.with_suffix(".tmp")
+        temporary.write_text(json.dumps({"enabled":self.enabled},indent=2),encoding="utf-8")
+        temporary.replace(self.state_path)
+
+
     def load_enabled_plugins(self):
         self.scan(); loaded=[]
         for pid,item in list(self.states.items()):
@@ -122,7 +136,7 @@ class PluginManager:
                     raise PluginError(f"Manifest tools do not match registered tools: declared={sorted(declared_ids)}, actual={sorted(actual_ids)}")
         except Exception:
             self.registry.unregister_plugin(pid); sys.modules.pop(module_name,None); raise
-        self.modules[pid]=module_name; self.enabled[pid]=True
+        self.modules[pid]=module_name; self.enabled[pid]=True; self._save_state()
         item.update(enabled=True,status="active",error=None); self.events.publish("plugin.loaded",{"plugin_id":pid})
         return dict(item)
 
@@ -132,7 +146,7 @@ class PluginManager:
         self.registry.unregister_plugin(pid)
         name=self.modules.pop(pid,None)
         if name: sys.modules.pop(name,None)
-        self.enabled[pid]=False; item.update(enabled=False,status="disabled")
+        self.enabled[pid]=False; self._save_state(); item.update(enabled=False,status="disabled")
         return dict(item)
 
     def install_zip(self,archive:Path):
