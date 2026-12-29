@@ -192,6 +192,9 @@ class MCPClient(ABC):
                         self.notify("notifications/initialized")
                         initialized = True
                         break
+                    except (MCPTimeoutError, MCPTransportError):
+                        # A silent/dead transport cannot be repaired by trying another protocol version.
+                        raise
                     except Exception as exc:
                         last_error = exc
                 if not initialized:
@@ -327,13 +330,22 @@ class StdioMCPClient(MCPClient):
                     self._emit_log("Protocol warning: ignored non-JSON stdout line: " + line[:240])
                     continue
                 request_id = message.get("id")
-                if isinstance(request_id, int):
+                response_key = None
+                if isinstance(request_id, int) and not isinstance(request_id, bool):
+                    response_key = request_id
+                elif isinstance(request_id, str) and request_id.isdecimal():
+                    response_key = int(request_id)
+                if response_key is not None:
                     with self._pending_lock:
-                        target = self._responses.get(request_id)
+                        target = self._responses.get(response_key)
                     if target is not None:
                         target.put(message)
+                    else:
+                        self._emit_log("Ignored response for unknown request id: " + str(request_id))
                 elif message.get("method"):
                     self._emit_log("Server notification: " + str(message.get("method")))
+                else:
+                    self._emit_log("Ignored JSON-RPC response with unsupported id: " + str(request_id))
         except Exception as exc:
             self._emit_log("STDIO reader stopped: " + str(exc))
         finally:
@@ -364,15 +376,28 @@ class StdioMCPClient(MCPClient):
         try:
             process.stdin.write(json.dumps(message, ensure_ascii=False, separators=(",", ":")) + "\n")
             process.stdin.flush()
+            self._emit_log(
+                "Sent JSON-RPC " + str(message.get("method")) + " id=" + str(request_id)
+                + " pid=" + str(process.pid)
+            )
         except (BrokenPipeError, OSError) as exc:
             raise MCPTransportError("Could not write to MCP server stdin: " + str(exc)) from exc
         try:
             try:
                 response = target.get(timeout=timeout or self.timeout)
             except queue.Empty as exc:
-                raise MCPTimeoutError("MCP server request timed out after " + str(timeout or self.timeout) + " seconds.") from exc
+                exit_code = process.poll()
+                self._emit_log(
+                    "Timed out waiting for " + str(message.get("method"))
+                    + " id=" + str(request_id) + " process_exit_code=" + str(exit_code)
+                )
+                raise MCPTimeoutError(
+                    "MCP server request " + str(message.get("method"))
+                    + " timed out after " + str(timeout or self.timeout)
+                    + " seconds (process exit code: " + str(exit_code) + ")."
+                ) from exc
             if response.get("_transport_error"):
-                raise MCPProtocolError(str(response["_transport_error"]))
+                raise MCPTransportError(str(response["_transport_error"]))
             return response
         finally:
             with self._pending_lock:
