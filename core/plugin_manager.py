@@ -143,13 +143,23 @@ class PluginManager:
                 roots=set(); total=0
                 for item in members:
                     rel=PurePosixPath(item.filename.replace("\\\\","/"))
-                    if rel.is_absolute() or ".." in rel.parts or not rel.parts: raise PluginError("Unsafe ZIP path")
+                    if rel.is_absolute() or ".." in rel.parts or not rel.parts or ":" in rel.parts[0]:
+                        raise PluginError("Unsafe ZIP path")
                     total+=item.file_size
                     if total>100*1024*1024: raise PluginError("ZIP expands beyond 100 MB")
                     if (item.external_attr>>16)&0o170000==0o120000: raise PluginError("ZIP symlink rejected")
                     roots.add(rel.parts[0])
                 if len(roots)!=1: raise PluginError("ZIP must contain one top-level plugin folder")
-                z.extractall(stage)
+                for item in members:
+                    if item.is_dir():
+                        continue
+                    rel = PurePosixPath(item.filename.replace("\\\\", "/"))
+                    destination = (stage.joinpath(*rel.parts)).resolve()
+                    if not destination.is_relative_to(stage.resolve()):
+                        raise PluginError("ZIP entry escapes staging directory")
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    with z.open(item, "r") as source, destination.open("wb") as target:
+                        shutil.copyfileobj(source, target)
             folder=stage/next(iter(roots)); manifest=self._read(self._manifest_path(folder))
             dest=self.roots[0]/manifest["id"]
             if dest.exists(): raise PluginError("Plugin id already installed")
