@@ -1,0 +1,483 @@
+"""MCP JSON-RPC clients for modern and legacy STDIO / Streamable HTTP servers.
+
+Uses Python's standard library so NOVA's frozen host runtime needs no MCP SDK.
+Implements modern 2026-07-28 request metadata and probes older servers before
+falling back to the 2025 initialize handshake.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import queue
+import re
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from abc import ABC, abstractmethod
+from pathlib import Path
+from typing import Any
+
+
+CURRENT_PROTOCOL = "2026-07-28"
+LEGACY_PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26")
+
+
+class MCPProtocolError(RuntimeError):
+    """Raised for invalid JSON-RPC / MCP responses."""
+
+
+class MCPTimeoutError(TimeoutError):
+    """Raised when an MCP server does not answer within its configured timeout."""
+
+
+def _meta(protocol: str) -> dict[str, Any]:
+    return {
+        "io.modelcontextprotocol/protocolVersion": protocol,
+        "io.modelcontextprotocol/clientInfo": {"name": "NOVA MCP Manager", "version": "1.0.0"},
+        "io.modelcontextprotocol/clientCapabilities": {},
+    }
+
+
+def _parse_sse(payload: bytes) -> list[dict[str, Any]]:
+    """Read request-scoped SSE events and return JSON-RPC message objects."""
+    text = payload.decode("utf-8", errors="replace")
+    messages: list[dict[str, Any]] = []
+    data_lines: list[str] = []
+    for line in text.splitlines() + [""]:
+        if line.startswith(":"):
+            continue
+        if line.startswith("data:"):
+            data_lines.append(line[5:].lstrip())
+        elif not line and data_lines:
+            raw = "\n".join(data_lines)
+            data_lines.clear()
+            if raw and raw != "[DONE]":
+                try:
+                    value = json.loads(raw)
+                    if isinstance(value, dict):
+                        messages.append(value)
+                except ValueError as exc:
+                    raise MCPProtocolError("Streamable HTTP returned an invalid SSE data event.") from exc
+    return messages
+
+
+class MCPClient(ABC):
+    def __init__(self, *, timeout: float = 30.0, logger: logging.Logger | None = None) -> None:
+        self.timeout = max(1.0, float(timeout))
+        self.log = logger or logging.getLogger("nova.mcp")
+        self.protocol_version = ""
+        self.server_info: dict[str, Any] = {}
+        self.tools: list[dict[str, Any]] = []
+        self.connected = False
+        self._request_id = 0
+        self._lock = threading.RLock()
+
+    @abstractmethod
+    def _send_request(self, message: dict[str, Any], timeout: float | None = None) -> dict[str, Any]:
+        raise NotImplementedError
+
+    @abstractmethod
+    def _send_notification(self, message: dict[str, Any]) -> None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def close(self) -> None:
+        raise NotImplementedError
+
+    def _next_id(self) -> int:
+        self._request_id += 1
+        return self._request_id
+
+    def rpc(self, method: str, params: dict[str, Any] | None = None, *, timeout: float | None = None) -> dict[str, Any]:
+        with self._lock:
+            message = {"jsonrpc": "2.0", "id": self._next_id(), "method": method}
+            if params is not None:
+                message["params"] = params
+            response = self._send_request(message, timeout=timeout)
+            if not isinstance(response, dict):
+                raise MCPProtocolError("MCP server returned a non-object JSON-RPC response.")
+            if response.get("error"):
+                err = response["error"]
+                raise MCPProtocolError(
+                    "MCP " + method + " failed: " + str(err.get("message", err))
+                )
+            result = response.get("result")
+            if not isinstance(result, dict):
+                raise MCPProtocolError("MCP " + method + " response did not contain an object result.")
+            return result
+
+    def notify(self, method: str, params: dict[str, Any] | None = None) -> None:
+        message: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
+        if params is not None:
+            message["params"] = params
+        self._send_notification(message)
+
+    def connect(self) -> dict[str, Any]:
+        """Negotiate current stateless protocol or fall back to legacy initialize."""
+        with self._lock:
+            modern = False
+            try:
+                result = self.rpc(
+                    "server/discover",
+                    {"_meta": _meta(CURRENT_PROTOCOL)},
+                    timeout=min(self.timeout, 5.0),
+                )
+                versions = result.get("supportedVersions") or result.get("supported_versions") or []
+                if isinstance(versions, list) and CURRENT_PROTOCOL not in versions:
+                    compatible = [v for v in versions if isinstance(v, str)]
+                    if not compatible:
+                        raise MCPProtocolError("MCP server discovery returned no supported protocol versions.")
+                    # Prefer the highest advertised version no newer than the client.
+                    self.protocol_version = compatible[0]
+                else:
+                    self.protocol_version = CURRENT_PROTOCOL
+                self.server_info = result.get("serverInfo") or result.get("server_info") or {}
+                modern = True
+            except Exception as exc:
+                self.log.info("MCP server uses legacy handshake or does not implement server/discover: %s", exc)
+
+            if not modern:
+                last_error: Exception | None = None
+                initialized = False
+                for version in LEGACY_PROTOCOLS:
+                    try:
+                        result = self.rpc(
+                            "initialize",
+                            {
+                                "protocolVersion": version,
+                                "capabilities": {},
+                                "clientInfo": {"name": "NOVA MCP Manager", "version": "1.0.0"},
+                            },
+                            timeout=self.timeout,
+                        )
+                        self.protocol_version = str(result.get("protocolVersion") or version)
+                        self.server_info = result.get("serverInfo") or {}
+                        self.notify("notifications/initialized")
+                        initialized = True
+                        break
+                    except Exception as exc:
+                        last_error = exc
+                if not initialized:
+                    raise MCPProtocolError("MCP initialization failed: " + str(last_error or "unknown error"))
+
+            self.tools = self._list_all_tools()
+            self.connected = True
+            return {
+                "protocol_version": self.protocol_version,
+                "server_info": self.server_info,
+                "tools": self.tools,
+            }
+
+    def _list_all_tools(self) -> list[dict[str, Any]]:
+        tools: list[dict[str, Any]] = []
+        cursor: str | None = None
+        for _ in range(100):
+            params: dict[str, Any] = {}
+            if cursor:
+                params["cursor"] = cursor
+            if self.protocol_version == CURRENT_PROTOCOL:
+                params["_meta"] = _meta(self.protocol_version)
+            result = self.rpc("tools/list", params)
+            page = result.get("tools", [])
+            if not isinstance(page, list):
+                raise MCPProtocolError("MCP tools/list returned an invalid tools collection.")
+            tools.extend(item for item in page if isinstance(item, dict) and isinstance(item.get("name"), str))
+            cursor = result.get("nextCursor") or result.get("next_cursor")
+            if not cursor:
+                return tools
+        raise MCPProtocolError("MCP tools/list exceeded the 100-page safety limit.")
+
+    def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+        params: dict[str, Any] = {"name": name, "arguments": dict(arguments or {})}
+        if self.protocol_version == CURRENT_PROTOCOL:
+            params["_meta"] = _meta(self.protocol_version)
+        result = self.rpc("tools/call", params, timeout=self.timeout)
+        if result.get("isError") or result.get("is_error"):
+            content = result.get("content") or []
+            message = " ".join(
+                str(item.get("text", "")) if isinstance(item, dict) else str(item)
+                for item in content
+            )
+            raise MCPProtocolError(message or "The MCP tool reported an error.")
+        return result
+
+    def ping(self) -> dict[str, Any]:
+        params = {"_meta": _meta(self.protocol_version)} if self.protocol_version == CURRENT_PROTOCOL else {}
+        return self.rpc("ping", params, timeout=min(self.timeout, 10.0))
+
+
+class StdioMCPClient(MCPClient):
+    """MCP stdio client: newline-delimited JSON-RPC over a child process."""
+
+    def __init__(
+        self,
+        command: list[str],
+        *,
+        cwd: str | None = None,
+        env: dict[str, str] | None = None,
+        timeout: float = 30.0,
+        logger: logging.Logger | None = None,
+        log_callback=None,
+        creationflags: int = 0,
+    ) -> None:
+        super().__init__(timeout=timeout, logger=logger)
+        self.command = list(command)
+        self.cwd = cwd
+        self.env = dict(env or {})
+        self.log_callback = log_callback
+        self.creationflags = creationflags
+        self.process: subprocess.Popen[str] | None = None
+        self._responses: dict[int, queue.Queue[dict[str, Any]]] = {}
+        self._pending_lock = threading.Lock()
+        self._stdout_thread: threading.Thread | None = None
+        self._stderr_thread: threading.Thread | None = None
+
+    def start_process(self) -> None:
+        if self.process is not None and self.process.poll() is None:
+            return
+        self.process = subprocess.Popen(
+            self.command,
+            cwd=self.cwd,
+            env=self.env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+            shell=False,
+            creationflags=self.creationflags,
+        )
+        self._stdout_thread = threading.Thread(target=self._read_stdout, name="NOVA-MCP-stdout", daemon=True)
+        self._stderr_thread = threading.Thread(target=self._read_stderr, name="NOVA-MCP-stderr", daemon=True)
+        self._stdout_thread.start()
+        self._stderr_thread.start()
+
+    @property
+    def running(self) -> bool:
+        return bool(self.process is not None and self.process.poll() is None)
+
+    def _emit_log(self, line: str) -> None:
+        value = line.rstrip("\r\n")[:1000]
+        if self.log_callback:
+            self.log_callback(value)
+        else:
+            self.log.info("[MCP STDIO] %s", value)
+
+    def _read_stdout(self) -> None:
+        process = self.process
+        if process is None or process.stdout is None:
+            return
+        try:
+            for line in process.stdout:
+                try:
+                    message = json.loads(line)
+                    if not isinstance(message, dict):
+                        raise ValueError("JSON-RPC message is not an object")
+                except ValueError:
+                    # MCP requires stdout to contain only JSON-RPC messages.
+                    self._emit_log("Protocol warning: ignored non-JSON stdout line: " + line[:240])
+                    continue
+                request_id = message.get("id")
+                if isinstance(request_id, int):
+                    with self._pending_lock:
+                        target = self._responses.get(request_id)
+                    if target is not None:
+                        target.put(message)
+                elif message.get("method"):
+                    self._emit_log("Server notification: " + str(message.get("method")))
+        except Exception as exc:
+            self._emit_log("STDIO reader stopped: " + str(exc))
+        finally:
+            with self._pending_lock:
+                pending = list(self._responses.values())
+            for target in pending:
+                target.put({"_transport_error": "MCP server stdout closed."})
+
+    def _read_stderr(self) -> None:
+        process = self.process
+        if process is None or process.stderr is None:
+            return
+        try:
+            for line in process.stderr:
+                self._emit_log(line)
+        except Exception:
+            pass
+
+    def _send_request(self, message: dict[str, Any], timeout: float | None = None) -> dict[str, Any]:
+        self.start_process()
+        process = self.process
+        if process is None or process.stdin is None or not self.running:
+            raise MCPProtocolError("MCP stdio process is not running.")
+        request_id = int(message["id"])
+        target: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=1)
+        with self._pending_lock:
+            self._responses[request_id] = target
+        try:
+            process.stdin.write(json.dumps(message, ensure_ascii=False, separators=(",", ":")) + "\n")
+            process.stdin.flush()
+        except (BrokenPipeError, OSError) as exc:
+            raise MCPProtocolError("Could not write to MCP server stdin: " + str(exc)) from exc
+        try:
+            try:
+                response = target.get(timeout=timeout or self.timeout)
+            except queue.Empty as exc:
+                raise MCPTimeoutError("MCP server request timed out after " + str(timeout or self.timeout) + " seconds.") from exc
+            if response.get("_transport_error"):
+                raise MCPProtocolError(str(response["_transport_error"]))
+            return response
+        finally:
+            with self._pending_lock:
+                self._responses.pop(request_id, None)
+
+    def _send_notification(self, message: dict[str, Any]) -> None:
+        self.start_process()
+        process = self.process
+        if process is None or process.stdin is None or not self.running:
+            raise MCPProtocolError("MCP stdio process is not running.")
+        try:
+            process.stdin.write(json.dumps(message, ensure_ascii=False, separators=(",", ":")) + "\n")
+            process.stdin.flush()
+        except (BrokenPipeError, OSError) as exc:
+            raise MCPProtocolError("Could not write MCP notification: " + str(exc)) from exc
+
+    def close(self) -> None:
+        process = self.process
+        self.connected = False
+        if process is None:
+            return
+        try:
+            if process.stdin:
+                process.stdin.close()
+            process.wait(timeout=4)
+        except Exception:
+            try:
+                process.terminate()
+                process.wait(timeout=3)
+            except Exception:
+                try:
+                    process.kill()
+                    process.wait(timeout=2)
+                except Exception:
+                    pass
+        self.process = None
+        self.tools = []
+
+
+class StreamableHTTPMCPClient(MCPClient):
+    """MCP Streamable HTTP client with 2026 stateless and 2025 session compatibility."""
+
+    def __init__(
+        self,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        timeout: float = 30.0,
+        logger: logging.Logger | None = None,
+    ) -> None:
+        super().__init__(timeout=timeout, logger=logger)
+        self.url = url
+        self.headers = dict(headers or {})
+        self.session_id: str | None = None
+        self._legacy = False
+
+    @staticmethod
+    def _header_safe(value: str) -> str:
+        if any(ord(ch) < 32 or ord(ch) > 126 for ch in value):
+            raise MCPProtocolError("HTTP header values must be visible ASCII; use an environment reference for secrets.")
+        return value
+
+    def _http(self, message: dict[str, Any], *, timeout: float | None = None) -> dict[str, Any]:
+        method = str(message.get("method") or "")
+        params = message.get("params") if isinstance(message.get("params"), dict) else {}
+        protocol = self.protocol_version or CURRENT_PROTOCOL
+        modern = protocol == CURRENT_PROTOCOL
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+        }
+        for key, value in self.headers.items():
+            headers[key] = self._header_safe(str(value))
+        if modern:
+            headers.update({
+                "MCP-Protocol-Version": CURRENT_PROTOCOL,
+                "Mcp-Method": method,
+            })
+            if method == "tools/call" and params.get("name") is not None:
+                headers["Mcp-Name"] = self._header_safe(str(params["name"]))
+        else:
+            headers["MCP-Protocol-Version"] = protocol
+            if self.session_id:
+                headers["MCP-Session-Id"] = self.session_id
+        body = json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        request = urllib.request.Request(self.url, data=body, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(request, timeout=timeout or self.timeout) as response:
+                raw = response.read()
+                content_type = response.headers.get("Content-Type", "").lower()
+                assigned_session = response.headers.get("MCP-Session-Id") or response.headers.get("Mcp-Session-Id")
+                if assigned_session:
+                    self.session_id = assigned_session
+                if not raw:
+                    return {"_http_status": response.status}
+                if "text/event-stream" in content_type:
+                    events = _parse_sse(raw)
+                    for item in reversed(events):
+                        if item.get("id") == message.get("id"):
+                            return item
+                    if events:
+                        return events[-1]
+                    raise MCPProtocolError("MCP server returned an empty SSE stream.")
+                try:
+                    result = json.loads(raw.decode("utf-8"))
+                except (ValueError, UnicodeDecodeError) as exc:
+                    raise MCPProtocolError("MCP HTTP server returned an invalid JSON body.") from exc
+                if not isinstance(result, dict):
+                    raise MCPProtocolError("MCP HTTP response must be a JSON object.")
+                return result
+        except urllib.error.HTTPError as exc:
+            raw = exc.read(4096)
+            try:
+                detail = json.loads(raw.decode("utf-8"))
+            except Exception:
+                detail = {}
+            if exc.code == 404 and self.session_id:
+                self.session_id = None
+            if isinstance(detail, dict) and detail.get("error"):
+                return detail
+            raise MCPProtocolError("MCP HTTP request returned HTTP " + str(exc.code) + ".") from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise MCPProtocolError("MCP HTTP connection failed: " + str(exc)) from exc
+
+    def _send_request(self, message: dict[str, Any], timeout: float | None = None) -> dict[str, Any]:
+        return self._http(message, timeout=timeout)
+
+    def _send_notification(self, message: dict[str, Any]) -> None:
+        # Legacy 2025 Streamable HTTP servers expect the initialized notification.
+        if self.protocol_version == CURRENT_PROTOCOL:
+            return
+        response = self._http(message)
+        status = int(response.get("_http_status", 202))
+        if status not in (200, 202, 204):
+            raise MCPProtocolError("MCP HTTP server rejected the initialized notification.")
+
+    def close(self) -> None:
+        self.connected = False
+        if self.session_id:
+            try:
+                request = urllib.request.Request(
+                    self.url,
+                    data=b"",
+                    headers={"MCP-Session-Id": self.session_id},
+                    method="DELETE",
+                )
+                with urllib.request.urlopen(request, timeout=min(self.timeout, 3.0)):
+                    pass
+            except Exception:
+                pass
+        self.session_id = None
+        self.tools = []
