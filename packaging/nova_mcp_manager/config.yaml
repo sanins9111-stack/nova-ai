@@ -1,0 +1,3 @@
+request_timeout_seconds: 30
+python_runtime: runtimes/python/python.exe
+max_server_log_lines: 200

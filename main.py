@@ -125,6 +125,7 @@ def chat_loop(runtime: dict[str, Any]) -> int:
                 print(f"\n[خطا] {exc}")
     finally:
         runtime["tasks"].shutdown()
+        runtime["plugin_manager"].shutdown()
         models.shutdown()
     return 0
 
@@ -148,6 +149,7 @@ def main(argv: list[str] | None = None) -> int:
                 return print_doctor(runtime)
             finally:
                 runtime["tasks"].shutdown()
+                runtime["plugin_manager"].shutdown()
                 runtime["models"].shutdown()
         if args.command == "plugins":
             print("Loaded plugins:")
@@ -157,6 +159,7 @@ def main(argv: list[str] | None = None) -> int:
             for item in runtime["registry"].list_tools():
                 print(f"- {item['id']}: {item['description']}")
             runtime["tasks"].shutdown()
+            runtime["plugin_manager"].shutdown()
             runtime["models"].shutdown()
             return 0
         return chat_loop(runtime)

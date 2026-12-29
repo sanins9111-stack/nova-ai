@@ -4,7 +4,7 @@ import {
   Activity, Archive, ArrowUp, Code2, Copy, FilePlus2, Globe2, Menu,
   MessageSquare, Moon, MoreHorizontal, PanelLeftClose, Plus, RefreshCw,
   Search, Settings, Shield, SlidersHorizontal, Sparkles, Square, Sun,
-  Trash2, Workflow, Zap, Check, ChevronDown, Pencil,
+  Trash2, Workflow, Zap, Check, ChevronDown, Pencil, Network, Server, Terminal,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -23,7 +23,7 @@ type Message = {
 };
 type BackendConfig = { baseUrl: string; token: string };
 type PermissionRequest = { id: string; tool_id: string; permission: string; reason: string };
-type Page = "chat" | "models" | "memory" | "plugins" | "settings" | "logs";
+type Page = "chat" | "models" | "memory" | "plugins" | "mcp" | "settings" | "logs";
 
 const DEV_API = import.meta.env.VITE_API_URL || "http://127.0.0.1:8765";
 
@@ -42,6 +42,28 @@ export default function App() {
   const [pluginTools, setPluginTools] = useState<any[]>([]);
   const [pluginCapabilities, setPluginCapabilities] = useState<Record<string, any>>({});
   const [pluginBusy, setPluginBusy] = useState(false);
+ 
+  const [mcpServers, setMcpServers] = useState<any[]>([]);
+  const [mcpBusy, setMcpBusy] = useState(false);
+  const [mcpRuntime, setMcpRuntime] = useState<any>({});
+  const [mcpJsonConfig, setMcpJsonConfig] = useState(`{
+  "mcpServers": {
+    "local-python-server": {
+      "name": "Local Python MCP",
+      "transport": "stdio",
+      "runtime": "python",
+      "command": "python",
+      "args": ["server.py"],
+      "cwd": "C:/path/to/server",
+      "permissions": [],
+      "timeout_seconds": 30,
+      "autostart": false
+    }
+  }
+}`);
+  const [mcpLogs, setMcpLogs] = useState<Record<string, string[]>>({});
+  const [mcpProjectReview, setMcpProjectReview] = useState<any | null>(null);
+  const [mcpProjectConfig, setMcpProjectConfig] = useState("{}");
   const [search, setSearch] = useState("");
   const [prefs, setPrefs] = useState({ context_messages: 16, num_ctx: 4096, num_predict: 1024, data_dir: "" });
   const [logs, setLogs] = useState<string[]>([]);
@@ -136,6 +158,178 @@ export default function App() {
       const response = await apiFetch("/api/plugins/open-folder", { method: "POST" });
       if (!response.ok) throw new Error(await response.text());
     } catch (error) { setNotice(`باز کردن پوشه افزونه‌ها ناموفق بود: ${String(error)}`); }
+  }
+
+
+  async function loadMcpManager() {
+    try {
+      const pair = await Promise.all([apiFetch("/api/mcp/runtime"), apiFetch("/api/mcp/servers")]);
+      if (!pair[0].ok) throw new Error(await pair[0].text());
+      if (!pair[1].ok) throw new Error(await pair[1].text());
+      const runtimeData = await pair[0].json();
+      const serverData = await pair[1].json();
+      setMcpRuntime(runtimeData);
+      setMcpServers(serverData.servers || []);
+      setPluginTools(serverData.tools || []);
+    } catch (error) {
+      setMcpRuntime({});
+      setNotice("MCP Manager در دسترس نیست؛ ابتدا افزونهٔ NOVA MCP Manager را فعال کنید. " + String(error));
+    }
+  }
+
+  async function importMcpJsonConfig() {
+    let payload: any;
+    try { payload = JSON.parse(mcpJsonConfig); }
+    catch (error) { setNotice("JSON تنظیمات MCP معتبر نیست: " + String(error)); return; }
+    setMcpBusy(true);
+    try {
+      const response = await apiFetch("/api/mcp/servers/import-config", {
+        method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+      });
+      if (!response.ok) throw new Error(await response.text());
+      const data = await response.json();
+      await loadMcpManager();
+      setNotice((data.added?.length || 0) + " پیکربندی سرور MCP ذخیره شد؛ هیچ سروری هنوز اجرا نشده است.");
+    } catch (error) { setNotice("واردکردن تنظیمات MCP ناموفق بود: " + String(error)); }
+    finally { setMcpBusy(false); }
+  }
+
+  async function connectMcpServer(server: any) {
+    const command = server.transport === "stdio"
+      ? String(server.config?.command || "") + " " + (server.config?.args || []).join(" ")
+      : String(server.config?.url || "");
+    const permissions = (server.permissions || []).join("، ") || "بدون مجوز اضافی";
+    const prompt = "اجرای/اتصال سرور MCP «" + server.name + "» تأیید شود؟\n\nTransport: " +
+      server.transport + "\nCommand/URL: " + command + "\nPermissions: " + permissions +
+      "\n\nکد سرور با هویت همین کاربر سیستم اجرا خواهد شد.";
+    if (!window.confirm(prompt)) return;
+    setMcpBusy(true);
+    try {
+      const response = await apiFetch("/api/mcp/servers/" + encodeURIComponent(server.id) + "/connect", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirmed: true }),
+      });
+      if (!response.ok) throw new Error(await response.text());
+      const data = await response.json();
+      setNotice("اتصال برقرار شد؛ " + (data.server?.tool_count ?? 0) + " ابزار در Tool Registry ثبت شد.");
+      await loadMcpManager();
+    } catch (error) {
+      setNotice("اتصال MCP ناموفق بود: " + String(error));
+      await loadMcpManager();
+    } finally { setMcpBusy(false); }
+  }
+
+  async function mcpServerAction(serverId: string, action: "disconnect" | "restart" | "test" | "delete" | "logs") {
+    if (action === "delete" && !window.confirm("تنظیمات این سرور، فایل پروژهٔ واردشده و Runtime مخصوص آن حذف شود؟")) return;
+    if (action === "restart" && !window.confirm("سرور متوقف و دوباره اجرا شود؟")) return;
+    setMcpBusy(true);
+    try {
+      let response: Response;
+      if (action === "logs") {
+        response = await apiFetch("/api/mcp/servers/" + encodeURIComponent(serverId) + "/logs");
+      } else {
+        const method = action === "delete" ? "DELETE" : "POST";
+        response = await apiFetch("/api/mcp/servers/" + encodeURIComponent(serverId) + "/" + action, {
+          method,
+          ...(action === "restart" ? {
+            headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirmed: true })
+          } : {}),
+        });
+      }
+      if (!response.ok) throw new Error(await response.text());
+      const data = await response.json();
+      if (action === "logs") setMcpLogs((old) => ({ ...old, [serverId]: data.lines || [] }));
+      else if (action === "test") setNotice(data.ok ? "آزمون MCP موفق بود." : "آزمون MCP: " + (data.message || "ناموفق"));
+      else setNotice(action === "disconnect" ? "سرور قطع شد و ابزارهای آن از Registry حذف شدند."
+        : action === "restart" ? "سرور دوباره راه‌اندازی شد." : "سرور حذف شد.");
+      await loadMcpManager();
+    } catch (error) { setNotice("عملیات MCP ناموفق بود: " + String(error)); }
+    finally { setMcpBusy(false); }
+  }
+
+  async function setMcpEnabled(serverId: string, enabled: boolean) {
+    try {
+      const response = await apiFetch("/api/mcp/servers/" + encodeURIComponent(serverId) + "/enabled", {
+        method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled }),
+      });
+      if (!response.ok) throw new Error(await response.text());
+      await loadMcpManager();
+      setNotice(enabled ? "سرور فعال شد؛ برای اجرا، اتصال و تأیید را انتخاب کنید." : "سرور غیرفعال شد و ابزارهای آن از Registry حذف شدند.");
+    } catch (error) { setNotice("تغییر وضعیت سرور ناموفق بود: " + String(error)); }
+  }
+  async function setMcpAutostart(serverId: string, enabled: boolean) {
+    try {
+      const response = await apiFetch("/api/mcp/servers/" + encodeURIComponent(serverId) + "/autostart", {
+        method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled }),
+      });
+      if (!response.ok) throw new Error(await response.text());
+      await loadMcpManager();
+    } catch (error) { setNotice("ذخیرهٔ اجرای خودکار ناموفق بود: " + String(error)); }
+  }
+
+  async function importMcpProjectZip(file?: File) {
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith(".zip")) {
+      setNotice("فقط ZIP پروژهٔ MCP پذیرفته می‌شود."); return;
+    }
+    setMcpBusy(true);
+    try {
+      const response = await apiFetch("/api/mcp/projects/import-zip", {
+        method: "PUT", headers: { "Content-Type": "application/zip" }, body: file,
+      });
+      if (!response.ok) throw new Error(await response.text());
+      const data = await response.json();
+      setMcpProjectReview(data);
+      const suggestion = data.suggestions?.[0] || {
+        id: String(data.project_name || "imported-mcp").toLowerCase().replace(/[^a-z0-9_.-]+/g, "-"),
+        name: data.project_name || "Imported MCP project", transport: "stdio",
+        runtime: data.detected_python_mcp ? "python" : "system",
+        command: data.detected_python_mcp ? "python" : "", args: [], cwd: data.source_dir,
+        permissions: [], autostart: false,
+      };
+      delete suggestion.source_dir;
+      setMcpProjectConfig(JSON.stringify(suggestion, null, 2));
+      setNotice("ZIP فقط استخراج و تحلیل شد؛ هیچ کد یا وابستگی اجرا/نصب نشده است.");
+    } catch (error) { setNotice("بررسی ZIP ناموفق بود: " + String(error)); }
+    finally { setMcpBusy(false); }
+  }
+
+  async function configureImportedMcpProject() {
+    if (!mcpProjectReview) return;
+    let config: any;
+    try { config = JSON.parse(mcpProjectConfig); }
+    catch (error) { setNotice("JSON پیکربندی پروژه معتبر نیست: " + String(error)); return; }
+    setMcpBusy(true);
+    try {
+      const response = await apiFetch("/api/mcp/projects/" + encodeURIComponent(mcpProjectReview.source_id) + "/configure", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ config }),
+      });
+      if (!response.ok) throw new Error(await response.text());
+      setMcpProjectReview(null);
+      await loadMcpManager();
+      setNotice("پیکربندی سرور ثبت شد. برای اجرا، دکمهٔ اتصال و تأیید را انتخاب کنید.");
+    } catch (error) { setNotice("ثبت پیکربندی پروژه ناموفق بود: " + String(error)); }
+    finally { setMcpBusy(false); }
+  }
+
+  async function installMcpDependencies(server: any) {
+    const prompt = "وابستگی‌های Python برای «" + server.name + "» در Runtime جداگانه نصب شوند؟\\n\\n" +
+      "این کار به اینترنت و مجوز process.execute نیاز دارد؛ ابتدا requirements.txt را بررسی کنید.";
+    if (!window.confirm(prompt)) return;
+    setMcpBusy(true);
+    try {
+      const response = await apiFetch("/api/mcp/servers/" + encodeURIComponent(server.id) + "/install-dependencies", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirmed: true }),
+      });
+      if (!response.ok) throw new Error(await response.text());
+      setNotice("وابستگی‌ها در Runtime مستقل این سرور نصب شدند.");
+      await loadMcpManager();
+    } catch (error) { setNotice("نصب وابستگی‌ها ناموفق بود: " + String(error)); }
+    finally { setMcpBusy(false); }
   }
 
   async function loadStatus() {
@@ -408,7 +602,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!busy) {
+    if (!busy && !mcpBusy) {
       setPermissionRequest(null);
       return;
     }
@@ -429,7 +623,7 @@ export default function App() {
       alive = false;
       window.clearInterval(timer);
     };
-  }, [busy]);
+  }, [busy, mcpBusy]);
 
   useEffect(() => {
     bottom.current?.scrollIntoView({ behavior: "smooth" });
@@ -443,6 +637,8 @@ export default function App() {
         .catch(() => setLogs([]));
     } else if (page === "plugins") {
       void loadPlugins();
+    } else if (page === "mcp") {
+      void loadMcpManager();
     } else if (page === "models") {
       apiFetch("/api/models").then((response) => response.json()).then((data) => {
         setModelList(data.installed || []);
@@ -468,6 +664,7 @@ export default function App() {
     models: "مدیریت مدل‌ها",
     memory: "حافظه",
     plugins: "افزونه‌ها",
+    mcp: "مدیریت MCP",
     settings: "تنظیمات",
     logs: "گزارش‌ها",
   };
@@ -488,6 +685,7 @@ export default function App() {
           <button className={page === "models" ? "nav active" : "nav"} onClick={() => setPage("models")}><Workflow size={17} /> مدیریت مدل‌ها</button>
           <button className={page === "memory" ? "nav active" : "nav"} onClick={() => setPage("memory")}><Archive size={17} /> حافظه NOVA</button>
           <button className={page === "plugins" ? "nav active" : "nav"} onClick={() => setPage("plugins")}><Zap size={17} /> افزونه‌ها</button>
+          <button className={page === "mcp" ? "nav active" : "nav"} onClick={() => setPage("mcp")}><Network size={17} /> مدیریت MCP</button>
           <button className={page === "settings" ? "nav active" : "nav"} onClick={() => setPage("settings")}><SlidersHorizontal size={17} /> تنظیمات</button>
           <button className={page === "logs" ? "nav active" : "nav"} onClick={() => setPage("logs")}><Activity size={17} /> گزارش خطاها</button>
 
@@ -717,6 +915,109 @@ export default function App() {
                 </div>
                 <div className="info-card">
                   <small>امنیت: کد افزونهٔ Python با هویت کاربر ویندوز و در همان پردازش Backend اجرا می‌شود؛ سیستم مجوزها فراخوانی ابزارها را کنترل می‌کند، اما sandbox سیستم‌عامل نیست. فقط افزونه‌های مورداعتماد را فعال کنید. نصب خودکار وابستگی‌ها و Python Runtime ایزوله هنوز در این نسخه پیاده‌سازی نشده است.</small>
+                </div>
+              </>
+            )}
+
+
+            {page === "mcp" && (
+              <>
+                <div className="info-card">
+                  <div className="plugin-row">
+                    <div><h3>NOVA MCP Manager</h3><small>مدیریت چند سرور MCP و ثبت پویای ابزارها در Tool Registry</small></div>
+                    <span className="push">{mcpRuntime.python_runtime_available ? "Python Runtime آماده" : "Python Runtime ناموجود"}</span>
+                  </div>
+                  <p>داده‌ها: {mcpRuntime.data_dir || "—"}</p>
+                  <p>سرورهای ذخیره‌شده: {mcpServers.length} · Node.js: {mcpRuntime.node_available ? "در دسترس" : "نصب نیست"}</p>
+                  <button className="outline-btn" disabled={mcpBusy} onClick={() => void loadMcpManager()}><RefreshCw size={15}/> تازه‌سازی</button>
+                </div>
+
+                <div className="info-card settings-form">
+                  <h3>افزودن سرور از طریق JSON</h3>
+                  <p>فرمت رایج <code>mcpServers</code> پشتیبانی می‌شود. ذخیرهٔ JSON هیچ برنامه‌ای را اجرا نمی‌کند؛ اجرای سرور با دکمهٔ اتصال و تأیید جداگانه است.</p>
+                  <textarea className="log-view" rows={12} value={mcpJsonConfig} onChange={(event) => setMcpJsonConfig(event.target.value)} spellCheck={false} />
+                  <button className="outline-btn" disabled={mcpBusy} onClick={() => void importMcpJsonConfig()}><Plus size={15}/> ذخیرهٔ سرورها</button>
+                </div>
+
+                <div className="info-card">
+                  <h3>واردکردن پروژهٔ MCP از ZIP</h3>
+                  <p>ZIP به‌صورت امن استخراج و بررسی می‌شود؛ فرمان‌ها و وابستگی‌ها اجرا نمی‌شوند. پیکربندی پیشنهادی باید توسط کاربر بازبینی شود.</p>
+                  <label className="outline-btn">انتخاب ZIP پروژه<input type="file" accept=".zip,application/zip" hidden disabled={mcpBusy} onChange={(event) => { void importMcpProjectZip(event.target.files?.[0]); event.currentTarget.value = ""; }}/></label>
+                </div>
+
+                {mcpProjectReview && (
+                  <div className="info-card settings-form">
+                    <h3>گزارش بررسی پروژه: {mcpProjectReview.project_name}</h3>
+                    <p>فایل‌ها: {mcpProjectReview.file_count} · پروژهٔ Python MCP تشخیص داده شد: {mcpProjectReview.detected_python_mcp ? "بله" : "خیر"}</p>
+                    <p>فایل‌های License: {(mcpProjectReview.license_files || []).join("، ") || "پیدا نشد؛ قبل از استفاده مجوز را جداگانه بررسی کنید."}</p>
+                    {Object.entries(mcpProjectReview.license_preview || {}).map(([name, text]: any) => (
+                      <div className="info-card" key={name}>
+                        <b>{name}</b>
+                        <pre className="log-view">{text}</pre>
+                      </div>
+                    ))}
+                    <p>فایل‌های پیکربندی: {(mcpProjectReview.config_candidates || []).join("، ") || "پیدا نشد"}</p>
+                    <p>نمونه فایل‌ها: {(mcpProjectReview.sample_files || []).slice(0, 20).join("، ")}</p>
+                    <p>{mcpProjectReview.message}</p>
+                    <h4>پیکربندی پیشنهادی (قبل از ذخیره و اجرا بازبینی کنید)</h4>
+                    <textarea className="log-view" rows={10} value={mcpProjectConfig} onChange={(event) => setMcpProjectConfig(event.target.value)} spellCheck={false}/>
+                    <div className="plugin-row">
+                      <button className="outline-btn" disabled={mcpBusy} onClick={() => void configureImportedMcpProject()}><Check size={15}/> ثبت پیکربندی</button>
+                      <button className="outline-btn" disabled={mcpBusy} onClick={() => setMcpProjectReview(null)}>بستن گزارش</button>
+                    </div>
+                  </div>
+                )}
+
+                {mcpServers.map((server) => (
+                  <div className="info-card" key={server.id}>
+                    <div className="plugin-row">
+                      <Server size={17}/>
+                      <div><b>{server.name}</b><small>{server.id} · {server.transport} · {server.server_info?.name || "Server metadata unavailable"}</small></div>
+                      <span className="push">{server.status === "connected" ? "متصل" : server.status === "error" ? "خطا" : server.status === "connecting" ? "در حال اتصال" : "قطع"}</span>
+                    </div>
+                    {server.description && <p>{server.description}</p>}
+                    {server.error && <p className="route-reason">خطا: {server.error}</p>}
+                    <p>ابزارهای فعال: {server.tool_count} · مجوزها: {(server.permissions || []).join("، ") || "هیچ مجوز اضافی"}</p>
+                    <label className="plugin-row">
+                      <input type="checkbox" checked={!!server.enabled} disabled={mcpBusy} onChange={(event) => void setMcpEnabled(server.id, event.target.checked)}/>
+                      فعال بودن سرور (برای اجرا، اتصال جداگانه لازم است)
+                    </label>
+                    <div className="plugin-row">
+                      {server.status === "connected"
+                        ? <button className="outline-btn" disabled={mcpBusy} onClick={() => void mcpServerAction(server.id, "disconnect")}>قطع اتصال</button>
+                        : <button className="outline-btn" disabled={mcpBusy || !server.enabled} onClick={() => void connectMcpServer(server)}>اتصال و تأیید</button>}
+                      <button className="outline-btn" disabled={mcpBusy || server.status !== "connected"} onClick={() => void mcpServerAction(server.id, "test")}>آزمون</button>
+                      <button className="outline-btn" disabled={mcpBusy || server.status !== "connected"} onClick={() => void mcpServerAction(server.id, "restart")}>راه‌اندازی مجدد</button>
+                      <button className="outline-btn" disabled={mcpBusy} onClick={() => void mcpServerAction(server.id, "logs")}><Terminal size={14}/> لاگ</button>
+                      <button className="outline-btn" disabled={mcpBusy} onClick={() => void mcpServerAction(server.id, "delete")}><Trash2 size={14}/> حذف</button>
+                    </div>
+                    <label className="plugin-row">
+                      <input type="checkbox" checked={!!server.autostart} disabled={mcpBusy} onChange={(event) => void setMcpAutostart(server.id, event.target.checked)}/>
+                      اجرای خودکار پس از شروع NOVA (فقط پس از تأیید قبلی و مجوزهای بدون نیاز به تأیید مجدد)
+                    </label>
+                    {server.tools?.length > 0 && (
+                      <div className="info-card">
+                        <h4>ابزارهای سرور</h4>
+                        {server.tools.map((tool: any) => <div className="plugin-row" key={tool.name}><Zap size={14}/><div><b>{tool.name}</b><small>{tool.description || "No description"} · {tool.tool_id}</small></div></div>)}
+                      </div>
+                    )}
+                    {mcpLogs[server.id] && <pre className="log-view">{mcpLogs[server.id].join("\n") || "لاگی ثبت نشده است."}</pre>}
+                    {server.source_dir && server.config?.runtime === "python" && (
+                      <button className="outline-btn" disabled={mcpBusy || !mcpRuntime.python_runtime_available} onClick={() => void installMcpDependencies(server)}>
+                        نصب وابستگی‌های Python در Runtime جداگانه
+                      </button>
+                    )}
+                  </div>
+                ))}
+                <div className="info-card">
+                  <h3>ابزارهای MCP ثبت‌شده در NOVA Tool Registry</h3>
+                  <p>ابزارها توسط Planner قابل‌مشاهده‌اند؛ Coder نیز می‌تواند ابزار ثبت‌شده را انتخاب کند. هر فراخوانی از Permission Manager عبور می‌کند.</p>
+                  {pluginTools.filter((tool) => String(tool.id).startsWith("mcp.") || tool.plugin_id === "nova.mcp.manager").map((tool) => (
+                    <div className="plugin-row" key={tool.id}><Zap size={14}/><div><b>{tool.id}</b><small>{tool.description}</small></div></div>
+                  ))}
+                </div>
+                <div className="info-card">
+                  <small>امنیت: هیچ سروری هنگام واردکردن JSON/ZIP اجرا نمی‌شود. فعال‌سازی، اجرای فرمان و نصب وابستگی نیازمند تأیید کاربر و سیاست مجوز NOVA است. فرایندهای STDIO در یک پردازش جدا اجرا می‌شوند، اما sandbox سیستم‌عامل یا حساب کاربری مستقل نیستند.</small>
                 </div>
               </>
             )}

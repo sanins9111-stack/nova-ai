@@ -1,0 +1,17 @@
+name: NOVA MCP Manager
+id: nova.mcp.manager
+version: 1.0.0
+description: "Connect multiple standard MCP servers to NOVA AI Planner and Coder with STDIO and Streamable HTTP transports."
+license: Apache-2.0
+entrypoint: plugin.py:create_plugin
+dependencies: []
+nova_version: ">=0.3.0"
+permissions:
+  - process.execute
+  - network.access
+  - filesystem.read
+  - filesystem.write
+  - user_data.access
+  - nova.tools
+tools: []
+enabled: false

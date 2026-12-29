@@ -85,6 +85,24 @@ class Router:
             f"{fallback}: '{fallback_model}'. Check `ollama list` and configs/models.yaml."
         )
 
+    def _select_executor_tool(self, task: str) -> dict[str, Any] | None:
+        selector = getattr(self.executor, "select_tool", None)
+        if not callable(selector):
+            return None
+        try:
+            selected = selector(task, self.tool_registry.describe_tools())
+            if (
+                not isinstance(selected, dict)
+                or not isinstance(selected.get("tool_name"), str)
+                or not isinstance(selected.get("tool_input"), dict)
+            ):
+                return None
+            if selected["tool_name"] not in {item["id"] for item in self.tool_registry.describe_tools()}:
+                return None
+            return selected
+        except Exception as exc:
+            self.logger.warning("Executor tool selection failed; continuing with code generation: %s", exc)
+            return None
     def _emit_meta(self, route: str, role: str, reason: str | None = None):
         model = self.planner.model_manager.model_roles.get(role)
         self.logger.info(
@@ -146,8 +164,21 @@ class Router:
             if model_mode in {"planner", "executor"}:
                 role, reason = self._role_or_fallback(model_mode, installed)
                 route = "answer" if role == "planner" else "code"
-                yield self._emit_meta(route, role, reason)
-                role = yield from self._stream_selected(role, request, request, installed, cancel_event)
+                if role == "executor":
+                    selected = self._select_executor_tool(request)
+                    if selected:
+                        route = "tool"
+                        yield self._emit_meta(route, "planner", "Coder selected a registered MCP/NOVA tool.")
+                        result = self.tool_registry.execute(selected["tool_name"], selected["tool_input"])
+                        answer = self.planner.finalize(request, str(result), f"tool:{selected['tool_name']}")
+                        yield {"type": "token", "content": answer}
+                        role = "planner"
+                    else:
+                        yield self._emit_meta(route, role, reason)
+                        role = yield from self._stream_selected(role, request, request, installed, cancel_event)
+                else:
+                    yield self._emit_meta(route, role, reason)
+                    role = yield from self._stream_selected(role, request, request, installed, cancel_event)
             else:
                 planner_role, planner_fallback = self._role_or_fallback("planner", installed)
                 if planner_role == "executor":
@@ -188,8 +219,17 @@ class Router:
                                     break
                                 yield {"type": "token", "content": token}
                         else:
-                            yield self._emit_meta(route, role, reason)
-                            role = yield from self._stream_selected(role, request, plan.task or request, installed, cancel_event)
+                            selected = self._select_executor_tool(plan.task or request)
+                            if selected:
+                                route = "tool"
+                                yield self._emit_meta(route, "planner", "Coder selected a registered MCP/NOVA tool.")
+                                result = self.tool_registry.execute(selected["tool_name"], selected["tool_input"])
+                                answer = self.planner.finalize(request, str(result), f"tool:{selected['tool_name']}")
+                                yield {"type": "token", "content": answer}
+                                role = "planner"
+                            else:
+                                yield self._emit_meta(route, role, reason)
+                                role = yield from self._stream_selected(role, request, plan.task or request, installed, cancel_event)
                     elif route == "answer":
                         role = "planner"
                         yield self._emit_meta(route, role)
@@ -224,14 +264,20 @@ class Router:
                 installed = self._installed_models()
                 role, reason = self._role_or_fallback("executor", installed)
                 if role == "executor":
-                    try:
-                        result = self.executor.execute_task(plan.task or request)
-                        final = self.planner.finalize(request, result, "executor")
-                    except Exception as exc:
-                        if installed is not None and self.planner.model_manager.model_roles.get("planner") not in installed:
-                            raise
-                        self.logger.exception("Executor failed during non-streaming request; trying Planner fallback.")
-                        final = "".join(self.planner.stream_answer(request)).strip()
+                    selected = self._select_executor_tool(plan.task or request)
+                    if selected:
+                        result_obj = self.tool_registry.execute(selected["tool_name"], selected["tool_input"])
+                        final = self.planner.finalize(request, str(result_obj), f"tool:{selected['tool_name']}")
+                        route = "tool"
+                    else:
+                        try:
+                            result = self.executor.execute_task(plan.task or request)
+                            final = self.planner.finalize(request, result, "executor")
+                        except Exception as exc:
+                            if installed is not None and self.planner.model_manager.model_roles.get("planner") not in installed:
+                                raise
+                            self.logger.exception("Executor failed during non-streaming request; trying Planner fallback.")
+                            final = "".join(self.planner.stream_answer(request)).strip()
                 else:
                     final = "".join(self.planner.stream_answer(request)).strip()
             elif route == "tool":

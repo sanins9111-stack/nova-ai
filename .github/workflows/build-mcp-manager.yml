@@ -1,0 +1,154 @@
+name: Build NOVA MCP Manager Plugin
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "packaging/nova_mcp_manager/**"
+      - "core/plugin_manager.py"
+      - "core/tool_registry.py"
+      - "core/executor.py"
+      - "core/router.py"
+      - "interfaces/plugin_interface.py"
+      - "api.py"
+      - "main.py"
+      - "frontend/src/App.tsx"
+      - "tests/test_mcp_manager.py"
+      - "scripts/qa_mcp_manager_plugin.py"
+      - ".github/workflows/build-mcp-manager.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nova-mcp-manager
+  cancel-in-progress: true
+
+jobs:
+  package-and-test:
+    name: Bundle private Python runtime and exercise real MCP servers
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout NOVA
+        uses: actions/checkout@v4
+
+      - name: Set up NOVA test Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install NOVA backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Compile Python sources and run MCP Manager unit/integration tests
+        run: |
+          python -m compileall -q core interfaces packaging/nova_mcp_manager scripts tests
+          python -m unittest discover -s tests -p test_mcp_manager.py -v
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Type-check and build NOVA desktop frontend
+        working-directory: frontend
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+
+      - name: Checkout pinned upstream IBM Chuk MCP PowerPoint source
+        shell: pwsh
+        run: |
+          $engine = Join-Path $env:RUNNER_TEMP 'chuk-mcp-pptx'
+          git clone --filter=blob:none https://github.com/IBM-Labs/chuk-mcp-pptx.git $engine
+          if ($LASTEXITCODE -ne 0) { throw 'Could not clone upstream chuk-mcp-pptx.' }
+          git -C $engine checkout --detach b4cf39f924bfaa5e5086f8837913e8a97088292a
+          if ($LASTEXITCODE -ne 0) { throw 'Could not checkout the pinned upstream commit.' }
+          $actual = git -C $engine rev-parse HEAD
+          if ($actual -ne 'b4cf39f924bfaa5e5086f8837913e8a97088292a') { throw "Unexpected engine revision: $actual" }
+          "CHUK_ENGINE=$engine" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Build plugin folder with CPython 3.14.11 embeddable runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zipRoot = Join-Path $PWD 'dist/zip-root'
+          $bundle = Join-Path $zipRoot 'nova_mcp_manager'
+          New-Item -ItemType Directory -Force -Path $bundle | Out-Null
+          Copy-Item 'packaging/nova_mcp_manager/*' $bundle -Recurse -Force
+          Get-ChildItem -LiteralPath $bundle -Directory -Filter '__pycache__' -Recurse | Remove-Item -Recurse -Force
+          Get-ChildItem -LiteralPath $bundle -File -Recurse | Where-Object { $_.Extension -in @('.pyc', '.pyo') -or $_.Name -eq '.DS_Store' } | Remove-Item -Force
+
+          $runtime = Join-Path $bundle 'runtimes/python'
+          New-Item -ItemType Directory -Force -Path $runtime | Out-Null
+          $embedZip = Join-Path $env:RUNNER_TEMP 'python-3.14.11-embed-amd64.zip'
+          Invoke-WebRequest -Uri 'https://www.python.org/ftp/python/3.14.11/python-3.14.11-embed-amd64.zip' -OutFile $embedZip
+          $sha = (Get-FileHash $embedZip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($sha -ne '52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964') {
+            throw "CPython embeddable package SHA-256 mismatch: $sha"
+          }
+          Expand-Archive -Path $embedZip -DestinationPath $runtime -Force
+          $pth = Join-Path $runtime 'python314._pth'
+          if (-not (Test-Path $pth)) { throw 'python314._pth was not present in the official embeddable archive.' }
+          @('python314.zip', '.', 'Lib\site-packages', 'import site') | Set-Content -Path $pth -Encoding ascii
+          New-Item -ItemType Directory -Force -Path (Join-Path $runtime 'Lib/site-packages') | Out-Null
+          $getPip = Join-Path $env:RUNNER_TEMP 'get-pip.py'
+          Invoke-WebRequest -Uri 'https://bootstrap.pypa.io/get-pip.py' -OutFile $getPip
+          $python = Join-Path $runtime 'python.exe'
+          & $python $getPip --disable-pip-version-check --no-warn-script-location
+          if ($LASTEXITCODE -ne 0) { throw 'Could not bootstrap pip into the private Python runtime.' }
+          & $python -c "import sys,pip; print(sys.version); print('pip', pip.__version__); print(sys.executable)"
+          if ($LASTEXITCODE -ne 0) { throw 'Private Python runtime smoke test failed.' }
+          @{
+            python = '3.14.11'
+            architecture = 'win_amd64'
+            sha256 = $sha
+            description = 'CPython embeddable distribution; per-server copies isolate imported project dependencies.'
+          } | ConvertTo-Json -Depth 4 | Set-Content -Path (Join-Path $runtime 'RUNTIME-METADATA.json') -Encoding utf8
+
+      - name: Package exact NOVA PluginManager ZIP format
+        shell: pwsh
+        run: |
+          $zip = Join-Path $PWD 'dist/NOVA_MCP_Manager_Plugin.zip'
+          Compress-Archive -Path (Join-Path (Join-Path $PWD 'dist/zip-root') '*') -DestinationPath $zip -CompressionLevel Optimal -Force
+          $size = (Get-Item $zip).Length
+          if ($size -gt 50MB) { throw "Plugin archive exceeds NOVA API's 50 MB upload limit: $size bytes" }
+          $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "PLUGIN_SHA256=$sha" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Plugin archive: $size bytes; SHA256=$sha"
+
+      - name: Install ZIP with real NOVA PluginManager and test actual Chuk MCP STDIO tools
+        shell: pwsh
+        run: |
+          $output = Join-Path $PWD 'dist/demo'
+          $report = Join-Path $PWD 'dist/qa/mcp_manager_e2e.json'
+          python scripts/qa_mcp_manager_plugin.py --zip dist/NOVA_MCP_Manager_Plugin.zip --engine-source $env:CHUK_ENGINE --output-dir $output --report $report
+          if ($LASTEXITCODE -ne 0) { throw 'NOVA MCP Manager / upstream Chuk end-to-end integration failed.' }
+
+      - name: Save plugin metadata and source engine revision
+        shell: pwsh
+        run: |
+          $meta = @{
+            plugin_file = 'NOVA_MCP_Manager_Plugin.zip'
+            plugin_sha256 = $env:PLUGIN_SHA256
+            upstream_repository = 'https://github.com/IBM-Labs/chuk-mcp-pptx'
+            upstream_commit = 'b4cf39f924bfaa5e5086f8837913e8a97088292a'
+            upstream_package_version = '0.4.1'
+          }
+          $meta | ConvertTo-Json -Depth 4 | Set-Content -Path 'dist/qa/build_metadata.json' -Encoding utf8
+
+      - name: Upload installable MCP Manager, Persian PowerPoint demo and test reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: NOVA-MCP-Manager-Plugin
+          path: |
+            dist/NOVA_MCP_Manager_Plugin.zip
+            dist/demo/solar_system_fa.pptx
+            dist/qa/*.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
