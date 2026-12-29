@@ -17,7 +17,7 @@ from collections import deque
 from pathlib import Path, PurePosixPath
 from typing import Any, Mapping
 from interfaces.plugin_interface import PluginContext, ToolDefinition
-from .mcp_protocol import MCPClient, StdioMCPClient, StreamableHTTPMCPClient
+from .mcp_protocol import MCPClient, MCPTimeoutError, MCPTransportError, StdioMCPClient, StreamableHTTPMCPClient
 
 SERVER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{1,47}$")
 ENV_NAME_RE = re.compile(r"^[A-Z_][A-Z0-9_]{0,127}$")
@@ -282,9 +282,16 @@ class MCPServerManager:
         env.update(self._resolve_env(cfg.get("env", {})))
         env.update({"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8", "MCP_LOG_LEVEL": "WARNING"})
         if cfg.get("source_dir"):
+            import_paths = []
             site_packages = self.runtimes_dir / cfg["id"] / "Lib" / "site-packages"
+            project_src = Path(cfg["source_dir"]) / "src"
             if site_packages.is_dir():
-                env["PYTHONPATH"] = str(site_packages) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+                import_paths.append(str(site_packages))
+            if project_src.is_dir():
+                import_paths.append(str(project_src))
+            if import_paths:
+                inherited_pythonpath = env.get("PYTHONPATH", "")
+                env["PYTHONPATH"] = os.pathsep.join(import_paths + ([inherited_pythonpath] if inherited_pythonpath else []))
         return [command, *cfg.get("args", [])], cwd, env
 
     def add_server(self, config: Mapping[str, Any]) -> dict[str, Any]:
