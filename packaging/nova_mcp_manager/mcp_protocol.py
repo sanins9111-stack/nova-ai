@@ -6,6 +6,7 @@ falling back to the 2025 initialize handshake.
 """
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import queue
@@ -111,6 +112,12 @@ class MCPClient(ABC):
             result = response.get("result")
             if not isinstance(result, dict):
                 raise MCPProtocolError("MCP " + method + " response did not contain an object result.")
+            if self.protocol_version == CURRENT_PROTOCOL:
+                result_type = result.get("resultType")
+                if result_type == "input_required":
+                    raise MCPProtocolError("MCP server requested extra round-trip input; MRTR is not yet supported.")
+                if result_type != "complete":
+                    raise MCPProtocolError("Modern MCP response is missing resultType='complete'.")
             return result
 
     def notify(self, method: str, params: dict[str, Any] | None = None) -> None:
@@ -120,43 +127,64 @@ class MCPClient(ABC):
         self._send_notification(message)
 
     def connect(self) -> dict[str, Any]:
-        """Negotiate current stateless protocol or fall back to legacy initialize."""
+        """Probe modern MCP first; only non-modern errors trigger legacy initialize."""
         with self._lock:
-            modern = False
-            discovered_legacy: str | None = None
+            self.protocol_version = CURRENT_PROTOCOL
+            request = {
+                "jsonrpc": "2.0", "id": self._next_id(), "method": "server/discover",
+                "params": {"_meta": _meta(CURRENT_PROTOCOL)},
+            }
             try:
-                result = self.rpc(
-                    "server/discover",
-                    {"_meta": _meta(CURRENT_PROTOCOL)},
-                    timeout=min(self.timeout, 5.0),
-                )
-                versions = result.get("supportedVersions") or result.get("supported_versions") or []
-                if isinstance(versions, list) and CURRENT_PROTOCOL not in versions:
-                    candidates = [v for v in versions if isinstance(v, str) and v in LEGACY_PROTOCOLS]
-                    discovered_legacy = candidates[0] if candidates else None
-                else:
-                    self.protocol_version = CURRENT_PROTOCOL
-                    meta = result.get("_meta") if isinstance(result.get("_meta"), dict) else {}
-                    self.server_info = meta.get("io.modelcontextprotocol/serverInfo") or result.get("serverInfo") or result.get("server_info") or {}
-                    modern = True
+                response = self._send_request(request, timeout=min(self.timeout, 5.0))
             except Exception as exc:
-                self.log.info("MCP server uses legacy handshake or does not implement server/discover: %s", exc)
+                self.log.info("Modern MCP discovery unavailable; trying legacy handshake: %s", exc)
+                response = None
+
+            modern = False
+            if isinstance(response, dict) and isinstance(response.get("error"), dict):
+                error = response["error"]
+                if int(error.get("code", 0)) == -32022:
+                    supported = (error.get("data") or {}).get("supported", [])
+                    if not isinstance(supported, list) or CURRENT_PROTOCOL not in supported:
+                        raise MCPProtocolError(
+                            "MCP server does not support a protocol version implemented by this client. "
+                            + "Server supports: " + ", ".join(str(item) for item in supported)
+                        )
+                    response = self._send_request(request, timeout=self.timeout)
+                    if not isinstance(response, dict) or response.get("error"):
+                        raise MCPProtocolError("MCP server discovery retry failed: " + str(response.get("error") if isinstance(response, dict) else response))
+                else:
+                    # Unknown-method/other error means the peer is legacy; do not treat a recognized
+                    # modern UnsupportedProtocolVersionError as a legacy server.
+                    response = None
+
+            if isinstance(response, dict) and isinstance(response.get("result"), dict):
+                result = response["result"]
+                versions = result.get("supportedVersions") or result.get("supported_versions") or []
+                if not isinstance(versions, list) or CURRENT_PROTOCOL not in versions:
+                    raise MCPProtocolError(
+                        "MCP server discovery did not advertise a supported version for NOVA. "
+                        + "Advertised versions: " + ", ".join(str(item) for item in (versions if isinstance(versions, list) else []))
+                    )
+                result_type = result.get("resultType")
+                if result_type not in (None, "complete"):
+                    raise MCPProtocolError("MCP server discovery returned an unsupported result type.")
+                meta = result.get("_meta") if isinstance(result.get("_meta"), dict) else {}
+                self.protocol_version = CURRENT_PROTOCOL
+                self.server_info = meta.get("io.modelcontextprotocol/serverInfo") or result.get("serverInfo") or result.get("server_info") or {}
+                modern = True
 
             if not modern:
+                self.protocol_version = ""
                 last_error: Exception | None = None
                 initialized = False
-                versions_to_try = ([discovered_legacy] if discovered_legacy else list(LEGACY_PROTOCOLS))
-                for version in versions_to_try:
+                for version in LEGACY_PROTOCOLS:
                     try:
-                        result = self.rpc(
-                            "initialize",
-                            {
-                                "protocolVersion": version,
-                                "capabilities": {},
-                                "clientInfo": {"name": "NOVA MCP Manager", "version": "1.0.0"},
-                            },
-                            timeout=self.timeout,
-                        )
+                        result = self.rpc("initialize", {
+                            "protocolVersion": version,
+                            "capabilities": {},
+                            "clientInfo": {"name": "NOVA MCP Manager", "version": "1.0.0"},
+                        }, timeout=self.timeout)
                         self.protocol_version = str(result.get("protocolVersion") or version)
                         self.server_info = result.get("serverInfo") or {}
                         self.notify("notifications/initialized")
@@ -169,12 +197,7 @@ class MCPClient(ABC):
 
             self.tools = self._list_all_tools()
             self.connected = True
-            return {
-                "protocol_version": self.protocol_version,
-                "server_info": self.server_info,
-                "tools": self.tools,
-            }
-
+            return {"protocol_version": self.protocol_version, "server_info": self.server_info, "tools": self.tools}
     def _list_all_tools(self) -> list[dict[str, Any]]:
         tools: list[dict[str, Any]] = []
         cursor: str | None = None
