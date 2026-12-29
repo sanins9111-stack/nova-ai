@@ -199,9 +199,9 @@ export default function App() {
       ? String(server.config?.command || "") + " " + (server.config?.args || []).join(" ")
       : String(server.config?.url || "");
     const permissions = (server.permissions || []).join("، ") || "بدون مجوز اضافی";
-    const prompt = "اجرای/اتصال سرور MCP «" + server.name + "» تأیید شود؟\\n\\nTransport: " +
-      server.transport + "\\nCommand/URL: " + command + "\\nPermissions: " + permissions +
-      "\\n\\nکد سرور با هویت همین کاربر سیستم اجرا خواهد شد.";
+    const prompt = "اجرای/اتصال سرور MCP «" + server.name + "» تأیید شود؟\n\nTransport: " +
+      server.transport + "\nCommand/URL: " + command + "\nPermissions: " + permissions +
+      "\n\nکد سرور با هویت همین کاربر سیستم اجرا خواهد شد.";
     if (!window.confirm(prompt)) return;
     setMcpBusy(true);
     try {
