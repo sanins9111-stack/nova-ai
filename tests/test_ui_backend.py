@@ -3,6 +3,7 @@ import tempfile, threading, unittest
 from pathlib import Path
 from unittest.mock import Mock
 from core.conversation_store import ConversationStore
+from core.executor import Executor
 from core.model_manager import ModelManager
 from core.router import Router
 from core.tool_registry import ToolRegistry
@@ -143,6 +144,34 @@ class StreamingRouterTests(unittest.TestCase):
         self.assertEqual(events[0]["role"],"planner")
         self.assertEqual(events[0]["route"],"answer")
         self.assertEqual("".join(e.get("content","") for e in events),"manual fallback")
+
+    def test_coder_can_select_and_execute_a_registered_presentation_tool(self):
+        import json
+        planner = Mock()
+        planner.create_plan.return_value = Plan(route="code", task="Create a PowerPoint")
+        planner.model_manager.model_roles = {"planner": "main", "executor": "coder"}
+        planner.model_manager.client.list_models.return_value = ["main", "coder"]
+        planner.model_manager.chat.return_value = json.dumps({
+            "route": "tool",
+            "tool_name": "presentation.studio.pptx_create",
+            "tool_input": {"name": "local-deck"},
+        })
+        planner.finalize.return_value = "Presentation was created."
+        executor = Executor(planner.model_manager)
+        registry = ToolRegistry(PermissionManager({"capabilities": {}}))
+        calls = []
+        registry.register(__import__("interfaces.plugin_interface", fromlist=["ToolDefinition"]).ToolDefinition(
+            id="presentation.studio.pptx_create",
+            plugin_id="nova.presentation.studio",
+            description="Create a local presentation",
+            handler=lambda data, _ctx: calls.append(data) or {"created": True},
+            input_schema={"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}}},
+        ))
+        router = Router(planner, executor, registry)
+        events = list(router.stream("Create a PowerPoint", model_mode="executor"))
+        self.assertEqual(calls, [{"name": "local-deck"}])
+        self.assertEqual(events[0]["route"], "tool")
+        self.assertIn("Presentation was created.", "".join(e.get("content", "") for e in events))
 
     def test_coding_intent_detection_supports_persian(self):
         self.assertTrue(Router.looks_like_coding_task("لطفاً این کد پایتون را اصلاح کد کن"))
