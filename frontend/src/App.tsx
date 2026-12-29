@@ -40,6 +40,7 @@ export default function App() {
   const [status, setStatus] = useState<any>({});
   const [pluginItems, setPluginItems] = useState<any[]>([]);
   const [pluginTools, setPluginTools] = useState<any[]>([]);
+  const [pluginCapabilities, setPluginCapabilities] = useState<Record<string, any>>({});
   const [pluginBusy, setPluginBusy] = useState(false);
   const [search, setSearch] = useState("");
   const [prefs, setPrefs] = useState({ context_messages: 16, num_ctx: 4096, num_predict: 1024, data_dir: "" });
@@ -68,6 +69,11 @@ export default function App() {
       const data = await response.json();
       setPluginItems(data.plugins || []);
       setPluginTools(data.tools || []);
+      const permissionResponse = await apiFetch("/api/plugins/permissions");
+      if (permissionResponse.ok) {
+        const permissionData = await permissionResponse.json();
+        setPluginCapabilities(permissionData.capabilities || {});
+      }
     } catch (error) {
       setNotice(`دریافت افزونه‌ها ناموفق بود: ${String(error)}`);
     }
@@ -108,6 +114,21 @@ export default function App() {
     } catch (error) {
       setNotice(`نصب افزونه ناموفق بود: ${String(error)}`);
     } finally { setPluginBusy(false); }
+  }
+
+  async function togglePluginCapability(name: string, allowed: boolean) {
+    const prompt = allowed
+      ? "این مجوز به افزونه‌ها داده شود؟ اجرای ابزار همچنان نیازمند تأیید جداگانه است."
+      : "این مجوز برای همه افزونه‌ها لغو شود؟";
+    if (!window.confirm(prompt)) return;
+    try {
+      const response = await apiFetch(`/api/plugins/permissions/${encodeURIComponent(name)}`, {
+        method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ allowed, require_confirmation: true }),
+      });
+      if (!response.ok) throw new Error(await response.text());
+      await loadPlugins();
+    } catch (error) { setNotice(`تغییر مجوز ناموفق بود: ${String(error)}`); }
   }
 
   async function openPluginFolder() {
@@ -678,6 +699,18 @@ export default function App() {
                     </div>
                   </div>
                 ))}
+                <div className="info-card">
+                  <h3>مدیریت دسترسی افزونه‌ها</h3>
+                  {Object.entries(pluginCapabilities).map(([name, rule]: any) => (
+                    <div className="plugin-row" key={name}>
+                      <div><b>{name}</b><small>{rule.reason || "مجوز افزونه"}</small></div>
+                      <button className="outline-btn" disabled={pluginBusy} onClick={() => void togglePluginCapability(name, !rule.allowed)}>
+                        {rule.allowed ? "لغو دسترسی" : "اجازه دسترسی"}
+                      </button>
+                      <small>{rule.allowed ? "مجاز · با تأیید اجرا" : "مسدود"}</small>
+                    </div>
+                  ))}
+                </div>
                 <div className="info-card">
                   <h3>ابزارهای ثبت‌شده در Tool Registry</h3>
                   {pluginTools.map((tool) => <div className="plugin-row" key={tool.id}><Zap size={15}/><div><b>{tool.id}</b><small>{tool.description} · {tool.plugin_id}</small></div></div>)}
