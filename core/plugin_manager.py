@@ -19,7 +19,7 @@ class PluginManager:
                  event_bus: EventBus, logger: logging.Logger|None=None):
         self.root=root.resolve(); self.settings=plugin_settings; self.registry=tool_registry
         self.events=event_bus; self.log=logger or logging.getLogger(__name__)
-        self.enabled=dict(plugin_settings.get("enabled",{})); self.modules={}; self.instances={}; self.plugin_paths={}; self.states={}
+        self.enabled=dict(plugin_settings.get("enabled",{})); self.modules={}; self.instances={}; self.states={}
         local=Path(os.getenv("LOCALAPPDATA",str(Path.home()/"AppData/Local")))
         self.state_path=local/"NOVA_AI"/"plugin_state.json"
         try:
@@ -114,12 +114,11 @@ class PluginManager:
             if name and importlib.util.find_spec(name) is None: missing.append(str(dep))
         if missing: raise PluginError("Dependencies unavailable in bundled NOVA runtime: "+", ".join(missing))
         module_name="nova_plugin_"+re.sub(r"\W","_",pid)+"_"+hashlib.sha1(pid.encode()).hexdigest()[:8]
-        spec=importlib.util.spec_from_file_location(module_name,entry)
+        # Load the entrypoint as a uniquely named package so relative imports such as
+        # from .bridge import MCPBridge cannot collide with another plugin's modules.
+        spec=importlib.util.spec_from_file_location(module_name,entry,submodule_search_locations=[str(folder)])
         if not spec or not spec.loader: raise PluginError("Could not load plugin entrypoint")
         module=importlib.util.module_from_spec(spec); sys.modules[module_name]=module
-        plugin_path = str(folder)
-        if plugin_path not in sys.path:
-            sys.path.insert(0, plugin_path)
         instance = None
         try:
             spec.loader.exec_module(module)
@@ -144,17 +143,22 @@ class PluginManager:
                     shutdown()
                 except Exception:
                     self.log.exception("Plugin shutdown after activation failure failed: %s", pid)
-            self.registry.unregister_plugin(pid); sys.modules.pop(module_name,None)
-            if plugin_path in sys.path:
-                sys.path.remove(plugin_path)
+            self.registry.unregister_plugin(pid)
+            self._remove_module_tree(module_name)
             item.update(enabled=False,status="error",error=str(exc))
             self.enabled[pid]=False
             self._save_state()
             raise
-        self.modules[pid]=module_name; self.instances[pid]=instance; self.plugin_paths[pid]=plugin_path
+        self.modules[pid]=module_name; self.instances[pid]=instance
         self.enabled[pid]=True; self._save_state()
         item.update(enabled=True,status="active",error=None); self.events.publish("plugin.loaded",{"plugin_id":pid})
         return dict(item)
+
+    @staticmethod
+    def _remove_module_tree(module_name: str) -> None:
+        for name in list(sys.modules):
+            if name == module_name or name.startswith(module_name + "."):
+                sys.modules.pop(name, None)
 
     def disable(self,pid):
         item=self.states.get(pid)
@@ -168,10 +172,7 @@ class PluginManager:
             except Exception:
                 self.log.exception("Plugin shutdown failed: %s", pid)
         name=self.modules.pop(pid,None)
-        if name: sys.modules.pop(name,None)
-        plugin_path=self.plugin_paths.pop(pid,None)
-        if plugin_path in sys.path:
-            sys.path.remove(plugin_path)
+        if name: self._remove_module_tree(name)
         self.enabled[pid]=False; self._save_state(); item.update(enabled=False,status="disabled")
         return dict(item)
 
