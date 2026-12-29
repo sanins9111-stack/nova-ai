@@ -167,6 +167,7 @@ class PluginTests(unittest.TestCase):
         loaded = manager.load_enabled_plugins()
         self.assertIn("example.echo", loaded)
         self.assertIn("example.echo", {item["id"] for item in registry.list_tools()})
+        manager.disable("example.echo")
 
 
 
