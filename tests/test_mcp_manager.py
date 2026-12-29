@@ -351,7 +351,7 @@ class StreamableHTTPMCPClientTests(unittest.TestCase):
             self.assertEqual(result["server_info"]["name"], "HTTP Test MCP")
             self.assertEqual([x["name"] for x in result["tools"]], ["echo"])
             self.assertEqual(client.call_tool("echo", {"text": "سلام"})["content"][0]["text"], "سلام")
-            self.assertEqual(client.ping(), {})
+            self.assertEqual(client.health_check(), {"ok": True, "tool_count": 1})
             observed = self.Handler.observed_headers
             self.assertTrue(all(item["protocol"] == "2026-07-28" for item in observed))
             self.assertTrue(all(item["method"] for item in observed))
