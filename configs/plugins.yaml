@@ -1,5 +1,4 @@
 plugin_dirs:
   - plugins
-# Per-plugin overrides. true does not bypass the plugin manifest's own enabled flag.
-enabled:
-  example.echo: true
+# Plugins are disabled until explicitly enabled by the user in the desktop UI.
+enabled: {}
