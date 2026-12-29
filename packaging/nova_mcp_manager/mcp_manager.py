@@ -266,9 +266,21 @@ class MCPServerManager:
             cwd = str(Path(cwd).expanduser().resolve())
             if not Path(cwd).is_dir():
                 raise MCPManagerError("Working directory does not exist: " + cwd)
-        env = os.environ.copy()
+        # Do not leak the NOVA host's complete environment (which may contain
+        # model tokens or unrelated credentials) into third-party MCP processes.
+        safe_host_names = {
+            "PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT",
+            "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "HOME", "TMPDIR",
+            "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "COMMONPROGRAMFILES",
+            "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR",
+            "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+        }
+        env = {
+            key: value for key, value in os.environ.items()
+            if key.upper() in safe_host_names
+        }
         env.update(self._resolve_env(cfg.get("env", {})))
-        env.update({"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"})
+        env.update({"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8", "MCP_LOG_LEVEL": "WARNING"})
         if cfg.get("source_dir"):
             site_packages = self.runtimes_dir / cfg["id"] / "Lib" / "site-packages"
             if site_packages.is_dir():
