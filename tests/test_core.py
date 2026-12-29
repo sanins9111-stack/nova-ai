@@ -145,7 +145,7 @@ class ModelResourceGuardTests(unittest.TestCase):
         memory = Mock(available=512 * 1024**2)
         with (
             unittest.mock.patch.object(psutil, "virtual_memory", return_value=memory),
-            unittest.mock.patch.object(psutil, "swap_memory", return_value=swap),
+            unittest.mock.patch.object(psutil, "swap_memory", return_value=Mock(free=0)),
             unittest.mock.patch("core.model_manager.subprocess.run", side_effect=FileNotFoundError),
         ):
             with self.assertRaises(ModelError):
@@ -243,6 +243,7 @@ class DynamicPluginLifecycleTests(unittest.TestCase):
         )
         self.assertIn("test.dynamic", second.load_enabled_plugins())
         self.assertIn("test.dynamic.run", {x["id"] for x in second_registry.list_tools()})
+        second.disable("test.dynamic")
 
     def test_plugin_enablement_is_persisted(self):
         import json
