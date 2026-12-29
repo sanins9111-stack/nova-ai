@@ -352,7 +352,8 @@ def main() -> int:
 
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(json.dumps(report, ensure_ascii=False, indent=2))
+    # Windows Actions runners may use cp1252 for stdout; keep the UTF-8 QA file intact and emit ASCII-safe console JSON.
+    print(json.dumps(report, ensure_ascii=True, indent=2))
     if not report["passed"]:
         return 1
     return 0
