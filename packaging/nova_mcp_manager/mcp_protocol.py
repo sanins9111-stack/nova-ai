@@ -7,6 +7,7 @@ falling back to the 2025 initialize handshake.
 from __future__ import annotations
 
 import base64
+import base64
 import json
 import logging
 import queue
@@ -78,6 +79,7 @@ class MCPClient(ABC):
         self.tools: list[dict[str, Any]] = []
         self.connected = False
         self._request_id = 0
+        self._request_extra_headers: dict[str, str] = {}
         self._lock = threading.RLock()
 
     @abstractmethod
@@ -217,11 +219,16 @@ class MCPClient(ABC):
                 return tools
         raise MCPProtocolError("MCP tools/list exceeded the 100-page safety limit.")
 
-    def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+    def call_tool(self, name: str, arguments: dict[str, Any], input_schema: dict[str, Any] | None = None) -> Any:
         params: dict[str, Any] = {"name": name, "arguments": dict(arguments or {})}
         if self.protocol_version == CURRENT_PROTOCOL:
             params["_meta"] = _meta(self.protocol_version)
-        result = self.rpc("tools/call", params, timeout=self.timeout)
+        with self._lock:
+            self._request_extra_headers = self._headers_for_tool(name, arguments or {}, input_schema or {})
+            try:
+                result = self.rpc("tools/call", params, timeout=self.timeout)
+            finally:
+                self._request_extra_headers = {}
         if result.get("isError") or result.get("is_error"):
             content = result.get("content") or []
             message = " ".join(
@@ -230,6 +237,9 @@ class MCPClient(ABC):
             )
             raise MCPProtocolError(message or "The MCP tool reported an error.")
         return result
+
+    def _headers_for_tool(self, name: str, arguments: dict[str, Any], schema: dict[str, Any]) -> dict[str, str]:
+        return {}
 
     def health_check(self) -> dict[str, Any]:
         """Probe a live server using a method valid in both current and legacy MCP."""
@@ -432,8 +442,98 @@ class StreamableHTTPMCPClient(MCPClient):
     @staticmethod
     def _header_safe(value: str) -> str:
         if any(ord(ch) < 32 or ord(ch) > 126 for ch in value):
-            raise MCPProtocolError("HTTP header values must be visible ASCII; use an environment reference for secrets.")
+            raise MCPProtocolError("Configured HTTP header values must be visible ASCII; use an environment reference.")
         return value
+
+    @staticmethod
+    def _encode_mcp_value(value: str) -> str:
+        raw = str(value)
+        unsafe = (
+            any(ord(ch) < 32 or ord(ch) > 126 for ch in raw)
+            or raw != raw.strip()
+            or (raw.startswith("=?base64?") and raw.endswith("?="))
+        )
+        if unsafe:
+            return "=?base64?" + base64.b64encode(raw.encode("utf-8")).decode("ascii") + "?="
+        return raw
+
+    @staticmethod
+    def validate_tool_schema(schema: Any) -> tuple[bool, str | None]:
+        if not isinstance(schema, dict):
+            return True, None
+        headers: set[str] = set()
+
+        def contains_annotation(value: Any) -> bool:
+            if isinstance(value, dict):
+                if "x-mcp-header" in value:
+                    return True
+                return any(contains_annotation(child) for child in value.values())
+            if isinstance(value, list):
+                return any(contains_annotation(child) for child in value)
+            return False
+
+        def walk(node: dict[str, Any], path: tuple[str, ...]) -> str | None:
+            annotation = node.get("x-mcp-header")
+            if annotation is not None:
+                if not path:
+                    return "x-mcp-header is not attached to an input property."
+                if node.get("type") not in {"string", "integer", "boolean"}:
+                    return "x-mcp-header only supports string, integer and boolean properties."
+                if not isinstance(annotation, str) or not re.fullmatch(r"[!#$%&'*+.^_|~0-9A-Za-z-]{1,128}", annotation):
+                    return "x-mcp-header contains an invalid HTTP header token."
+                lowered = annotation.lower()
+                if lowered in headers:
+                    return "x-mcp-header values must be unique."
+                headers.add(lowered)
+            properties = node.get("properties", {})
+            if isinstance(properties, dict):
+                for key, child in properties.items():
+                    if isinstance(child, dict):
+                        error = walk(child, path + (str(key),))
+                        if error:
+                            return error
+            for key, value in node.items():
+                if key != "properties" and key != "x-mcp-header" and contains_annotation(value):
+                    return "x-mcp-header is only valid on properties reachable through nested properties."
+            return None
+
+        error = walk(schema, ())
+        return (False, error) if error else (True, None)
+
+    def _headers_for_tool(self, name: str, arguments: dict[str, Any], schema: dict[str, Any]) -> dict[str, str]:
+        if self.protocol_version != CURRENT_PROTOCOL:
+            return {}
+        valid, reason = self.validate_tool_schema(schema)
+        if not valid:
+            raise MCPProtocolError("Invalid x-mcp-header schema for " + name + ": " + str(reason))
+        output: dict[str, str] = {}
+
+        def walk(node: dict[str, Any], value: Any) -> None:
+            properties = node.get("properties", {})
+            if not isinstance(properties, dict) or not isinstance(value, dict):
+                return
+            for key, child in properties.items():
+                if not isinstance(child, dict) or key not in value:
+                    continue
+                raw = value[key]
+                header_name = child.get("x-mcp-header")
+                if header_name:
+                    if isinstance(raw, bool):
+                        encoded = "true" if raw else "false"
+                    elif isinstance(raw, int):
+                        if abs(raw) > (2**53 - 1):
+                            raise MCPProtocolError("x-mcp-header integer is outside the safe JavaScript range.")
+                        encoded = str(raw)
+                    elif isinstance(raw, str):
+                        encoded = raw
+                    else:
+                        raise MCPProtocolError("x-mcp-header parameters must be string, integer or boolean values.")
+                    output["Mcp-Param-" + str(header_name)] = self._encode_mcp_value(encoded)
+                if isinstance(raw, dict):
+                    walk(child, raw)
+
+        walk(schema, arguments)
+        return output
 
     def _http(self, message: dict[str, Any], *, timeout: float | None = None) -> dict[str, Any]:
         method = str(message.get("method") or "")
@@ -452,11 +552,13 @@ class StreamableHTTPMCPClient(MCPClient):
                 "Mcp-Method": method,
             })
             if method == "tools/call" and params.get("name") is not None:
-                headers["Mcp-Name"] = self._header_safe(str(params["name"]))
+                headers["Mcp-Name"] = self._encode_mcp_value(str(params["name"]))
         elif method != "initialize":
             headers["MCP-Protocol-Version"] = protocol
             if self.session_id:
                 headers["MCP-Session-Id"] = self.session_id
+        for key, value in self._request_extra_headers.items():
+            headers[key] = value
         body = json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         request = urllib.request.Request(self.url, data=body, headers=headers, method="POST")
         try:
