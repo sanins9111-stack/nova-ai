@@ -28,11 +28,10 @@ class PluginManager:
                 self.enabled.update({str(k):bool(v) for k,v in saved["enabled"].items()})
         except (OSError,ValueError,TypeError):
             pass
-        roots=[]
+        roots=[(local/"NOVA_AI"/"plugins").resolve()]
         for item in plugin_settings.get("plugin_dirs",["plugins"]):
             p=Path(str(item)).expanduser()
             roots.append((p if p.is_absolute() else self.root/p).resolve())
-        roots.append((local/"NOVA_AI"/"plugins").resolve())
         executable_root = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else self.root.parent
         roots.append((executable_root / "plugins").resolve())
         self.roots=list(dict.fromkeys(roots))
