@@ -733,10 +733,13 @@ class MCPServerManager:
                 check=False, shell=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except subprocess.TimeoutExpired as exc:
             raise MCPManagerError("Dependency installation exceeded 15 minutes.") from exc
-        self._log(server_id, result.stdout[-3000:])
-        self._log(server_id, result.stderr[-3000:])
+        self._client_log(server_id, result.stdout[-3000:])
+        self._client_log(server_id, result.stderr[-5000:])
         if result.returncode:
-            raise MCPManagerError("pip failed; inspect the server log for details.")
+            details = "\n".join(self.get_logs(server_id)[-4:])
+            raise MCPManagerError(
+                "pip failed; inspect the server log for details. Last output:\n" + details[-7000:]
+            )
         cfg["runtime_path"] = str(python)
         self._save()
         return {"ok": True, "runtime_path": str(python), "message": "Dependencies installed per server."}
