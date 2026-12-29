@@ -222,23 +222,24 @@ class DynamicPluginLifecycleTests(unittest.TestCase):
                 "version": "1.0.0", "entrypoint": "main.py:create_plugin",
                 "permissions": [], "tools": [{"id": "test.sibling.run"}]
             }), encoding="utf-8")
-        (folder / "helper.py").write_text('DESCRIPTION = "loaded from sibling module"\\n', encoding="utf-8")
+        (folder / "helper.py").write_text('DESCRIPTION = "loaded from sibling module"\n', encoding="utf-8")
         (folder / "main.py").write_text(
-            "from interfaces.plugin_interface import ToolDefinition\\n"
-            "from . import helper\\n"
-            "class P:\\n"
-            " def register(self, context):\\n"
-            "  context.register_tool(ToolDefinition(id='test.sibling.run', plugin_id=context.plugin_id, description=helper.DESCRIPTION, handler=lambda data, ctx: {'ok': True}))\\n"
-            " def shutdown(self):\\n"
-            "  (context.plugin_dir / 'shutdown.marker').write_text('stopped', encoding='utf-8')\\n"
-            "def create_plugin(context): return P()\\n", encoding="utf-8")
+            "from interfaces.plugin_interface import ToolDefinition\n"
+            "from . import helper\n"
+            "class P:\n"
+            " def register(self, context):\n"
+            "  context.register_tool(ToolDefinition(id='test.sibling.run', plugin_id=context.plugin_id, description=helper.DESCRIPTION, handler=lambda data, ctx: {'ok': True}))\n"
+            " def shutdown(self):\n"
+            "  (context.plugin_dir / 'shutdown.marker').write_text('stopped', encoding='utf-8')\n"
+            "def create_plugin(context): return P()\n", encoding="utf-8")
         self.manager.scan()
         self.manager.enable("test.sibling")
         tool = next(x for x in self.registry.list_tools() if x["id"] == "test.sibling.run")
         self.assertEqual(tool["description"], "loaded from sibling module")
         self.manager.disable("test.sibling")
         self.assertEqual((folder / "shutdown.marker").read_text(encoding="utf-8"), "stopped")
-        module_prefix = "nova_plugin_test_sibling_"\n        self.assertFalse(any(name.startswith(module_prefix) for name in __import__("sys").modules))
+        module_prefix = "nova_plugin_test_sibling_"
+        self.assertFalse(any(name.startswith(module_prefix) for name in __import__("sys").modules))
 
     def test_presentation_studio_manifest_matches_nova_plugin_contract(self):
         import yaml
