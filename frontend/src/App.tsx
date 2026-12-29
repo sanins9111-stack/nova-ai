@@ -247,6 +247,17 @@ export default function App() {
     finally { setMcpBusy(false); }
   }
 
+  async function setMcpEnabled(serverId: string, enabled: boolean) {
+    try {
+      const response = await apiFetch("/api/mcp/servers/" + encodeURIComponent(serverId) + "/enabled", {
+        method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled }),
+      });
+      if (!response.ok) throw new Error(await response.text());
+      await loadMcpManager();
+      setNotice(enabled ? "سرور فعال شد؛ برای اجرا، اتصال و تأیید را انتخاب کنید." : "سرور غیرفعال شد و ابزارهای آن از Registry حذف شدند.");
+    } catch (error) { setNotice("تغییر وضعیت سرور ناموفق بود: " + String(error)); }
+  }
   async function setMcpAutostart(serverId: string, enabled: boolean) {
     try {
       const response = await apiFetch("/api/mcp/servers/" + encodeURIComponent(serverId) + "/autostart", {
@@ -967,10 +978,14 @@ export default function App() {
                     {server.description && <p>{server.description}</p>}
                     {server.error && <p className="route-reason">خطا: {server.error}</p>}
                     <p>ابزارهای فعال: {server.tool_count} · مجوزها: {(server.permissions || []).join("، ") || "هیچ مجوز اضافی"}</p>
+                    <label className="plugin-row">
+                      <input type="checkbox" checked={!!server.enabled} disabled={mcpBusy} onChange={(event) => void setMcpEnabled(server.id, event.target.checked)}/>
+                      فعال بودن سرور (برای اجرا، اتصال جداگانه لازم است)
+                    </label>
                     <div className="plugin-row">
                       {server.status === "connected"
                         ? <button className="outline-btn" disabled={mcpBusy} onClick={() => void mcpServerAction(server.id, "disconnect")}>قطع اتصال</button>
-                        : <button className="outline-btn" disabled={mcpBusy} onClick={() => void connectMcpServer(server)}>اتصال و تأیید</button>}
+                        : <button className="outline-btn" disabled={mcpBusy || !server.enabled} onClick={() => void connectMcpServer(server)}>اتصال و تأیید</button>}
                       <button className="outline-btn" disabled={mcpBusy || server.status !== "connected"} onClick={() => void mcpServerAction(server.id, "test")}>آزمون</button>
                       <button className="outline-btn" disabled={mcpBusy || server.status !== "connected"} onClick={() => void mcpServerAction(server.id, "restart")}>راه‌اندازی مجدد</button>
                       <button className="outline-btn" disabled={mcpBusy} onClick={() => void mcpServerAction(server.id, "logs")}><Terminal size={14}/> لاگ</button>
