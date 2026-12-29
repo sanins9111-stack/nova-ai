@@ -10,7 +10,7 @@ from core.tool_registry import ToolRegistry
 from interfaces.plugin_interface import PluginContext
 
 ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{1,63}$")
-VER_RE = re.compile(r"^\d+\\.\d+\\.\d+(?:[-+][0-9A-Za-z.-]+)?$")
+VER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$")
 PERMISSIONS = {"filesystem.read","filesystem.write","network.access","process.execute","user_data.access","nova.tools","system.info"}
 
 class PluginManager:
