@@ -133,8 +133,12 @@ class PluginManager:
                               if tool.get("plugin_id") == pid}
                 if actual_ids != declared_ids:
                     raise PluginError(f"Manifest tools do not match registered tools: declared={sorted(declared_ids)}, actual={sorted(actual_ids)}")
-        except Exception:
-            self.registry.unregister_plugin(pid); sys.modules.pop(module_name,None); raise
+        except Exception as exc:
+            self.registry.unregister_plugin(pid); sys.modules.pop(module_name,None)
+            item.update(enabled=False,status="error",error=str(exc))
+            self.enabled[pid]=False
+            self._save_state()
+            raise
         self.modules[pid]=module_name; self.enabled[pid]=True; self._save_state()
         item.update(enabled=True,status="active",error=None); self.events.publish("plugin.loaded",{"plugin_id":pid})
         return dict(item)
