@@ -25,7 +25,9 @@ class PluginManager:
             p=Path(str(item)).expanduser()
             roots.append((p if p.is_absolute() else self.root/p).resolve())
         local=Path(os.getenv("LOCALAPPDATA",str(Path.home()/"AppData/Local")))
-        roots += [(local/"NOVA_AI"/"plugins").resolve(),(self.root.parent/"plugins").resolve()]
+        roots.append((local/"NOVA_AI"/"plugins").resolve())
+        executable_root = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else self.root.parent
+        roots.append((executable_root / "plugins").resolve())
         self.roots=list(dict.fromkeys(roots))
         for p in self.roots: p.mkdir(parents=True,exist_ok=True)
 
