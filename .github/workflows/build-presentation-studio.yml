@@ -63,6 +63,7 @@ jobs:
           Copy-Item (Join-Path $env:CHUK_ENGINE 'src/chuk_mcp_pptx') (Join-Path $enginePackage 'src/chuk_mcp_pptx') -Recurse -Force
           Copy-Item (Join-Path $env:CHUK_ENGINE 'pyproject.toml') $enginePackage -Force
           Copy-Item (Join-Path $env:CHUK_ENGINE 'README.md') $enginePackage -Force
+          New-Item -ItemType Directory -Force -Path (Join-Path $bundle 'licenses') | Out-Null
           Copy-Item (Join-Path $env:CHUK_ENGINE 'LICENSE') (Join-Path $bundle 'licenses/CHUK-MCP-PPTX-LICENSE.txt') -Force
           if (Test-Path (Join-Path $env:CHUK_ENGINE 'NOTICE')) {
             Copy-Item (Join-Path $env:CHUK_ENGINE 'NOTICE') (Join-Path $bundle 'licenses/CHUK-MCP-PPTX-NOTICE.txt') -Force
@@ -114,8 +115,11 @@ jobs:
         shell: pwsh
         run: |
           $bundle = Join-Path $PWD 'dist/plugin/nova_presentation_studio'
+          $zipRoot = Join-Path $PWD 'dist/zip-root'
+          New-Item -ItemType Directory -Force -Path $zipRoot | Out-Null
+          Copy-Item $bundle (Join-Path $zipRoot 'nova_presentation_studio') -Recurse -Force
           $zip = Join-Path $PWD 'dist/NOVA_Presentation_Studio_Plugin.zip'
-          Compress-Archive -Path $bundle -DestinationPath $zip -CompressionLevel Optimal -Force
+          Compress-Archive -Path (Join-Path $zipRoot '*') -DestinationPath $zip -CompressionLevel Optimal -Force
           $size = (Get-Item $zip).Length
           if ($size -gt 200MB) { throw "Plugin ZIP exceeds NOVA's 200 MB upload limit: $size bytes" }
           Get-FileHash $zip -Algorithm SHA256 | Format-List
