@@ -227,11 +227,12 @@ class DynamicPluginLifecycleTests(unittest.TestCase):
             "from interfaces.plugin_interface import ToolDefinition\n"
             "from . import helper\n"
             "class P:\n"
+            " def __init__(self, context): self.context = context\n"
             " def register(self, context):\n"
             "  context.register_tool(ToolDefinition(id='test.sibling.run', plugin_id=context.plugin_id, description=helper.DESCRIPTION, handler=lambda data, ctx: {'ok': True}))\n"
             " def shutdown(self):\n"
-            "  (context.plugin_dir / 'shutdown.marker').write_text('stopped', encoding='utf-8')\n"
-            "def create_plugin(context): return P()\n", encoding="utf-8")
+            "  (self.context.plugin_dir / 'shutdown.marker').write_text('stopped', encoding='utf-8')\n"
+            "def create_plugin(context): return P(context)\n", encoding="utf-8")
         self.manager.scan()
         self.manager.enable("test.sibling")
         tool = next(x for x in self.registry.list_tools() if x["id"] == "test.sibling.run")
