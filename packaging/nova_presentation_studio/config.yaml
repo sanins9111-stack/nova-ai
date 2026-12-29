@@ -1,0 +1,8 @@
+# Local-only Presentation Studio settings.
+data_dir: data
+default_theme: dark-violet
+default_font: Tahoma
+default_width_inches: 13.333
+default_height_inches: 7.5
+mcp_start_timeout_seconds: 90
+mcp_call_timeout_seconds: 180
