@@ -172,7 +172,7 @@ class PluginManager:
                 for item in members:
                     if item.is_dir():
                         continue
-                    rel = PurePosixPath(item.filename.replace("\\\\", "/"))
+                    rel = PurePosixPath(item.filename.replace("\\", "/"))
                     destination = (stage.joinpath(*rel.parts)).resolve()
                     if not destination.is_relative_to(stage.resolve()):
                         raise PluginError("ZIP entry escapes staging directory")
