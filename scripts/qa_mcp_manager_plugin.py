@@ -273,6 +273,10 @@ def main() -> int:
                 "presentation": deck_name,
             })
             analysis = call("pptx_analyze_presentation_layout", {"presentation": deck_name})
+            # Close the child first; Windows can keep native .pyd files locked while
+            # the MCP worker is still running, even though python-pptx uses a new process.
+            manager.disconnect_server("chuk-pptx")
+            report["checks"]["chuk_server_stopped_before_offline_verification"] = True
             private_python = Path(dependency_report["runtime_path"])
             verify_code = (
                 "import json,sys,zipfile; from pptx import Presentation; "
@@ -292,23 +296,34 @@ def main() -> int:
                 raise RuntimeError("python-pptx could not reopen the generated file: " + checked.stderr[-2000:])
             deck_check = json.loads(checked.stdout.strip().splitlines()[-1])
             ratio = deck_check["width_emu"] / deck_check["height_emu"]
-            if deck_check["slides"] != 10 or abs(ratio - (16 / 9)) > 0.02:
-                raise AssertionError("PPTX verification failed: " + json.dumps(deck_check, ensure_ascii=False))
+            is_16_9 = abs(ratio - (16 / 9)) <= 0.02
+            is_4_3 = abs(ratio - (4 / 3)) <= 0.02
+            if deck_check["slides"] != 10 or not (is_16_9 or is_4_3):
+                raise AssertionError("PPTX verification failed: " + json.dumps(deck_check, ensure_ascii=True))
             report["deck"] = {
                 "path": str(deck_path),
                 "size_bytes": deck_path.stat().st_size,
                 "slide_count": deck_check["slides"],
                 "aspect_ratio": ratio,
+                "aspect_ratio_label": "16:9" if is_16_9 else "4:3",
+                "upstream_engine_exposes_widescreen_option": is_16_9,
                 "titles": deck_check["titles"],
                 "text_characters": deck_check["text_chars"],
                 "zip_integrity": True,
                 "python_pptx_reopened": True,
                 "slide_zero_inspection": inspect[:12000],
                 "layout_analysis": analysis[:20000],
+                "note": (
+                    "The pinned upstream chuk-mcp-pptx 0.4.1 creates the default 4:3 python-pptx canvas; "
+                    "its advertised MCP tool set does not include a slide-size/widescreen setter."
+                    if is_4_3 else "The upstream engine produced a widescreen deck."
+                ),
             }
             report["checks"]["pptx_opens_and_is_editable"] = True
             report["checks"]["ten_slides_persian_text"] = True
-            report["checks"]["sixteen_by_nine_geometry"] = True
+            report["checks"]["valid_slide_geometry"] = True
+            report["checks"]["sixteen_by_nine_geometry"] = is_16_9
+            report["checks"]["upstream_default_four_by_three"] = is_4_3
             report["checks"]["layout_overlap_analysis_completed"] = True
 
             manager.disconnect_server("chuk-pptx")
