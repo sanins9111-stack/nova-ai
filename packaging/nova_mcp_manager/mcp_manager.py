@@ -517,6 +517,33 @@ class MCPServerManager:
                 self._mark_disconnected(server_id, "MCP health check failed: " + str(exc))
             return {"ok": False, "status": "error", "message": str(exc)}
 
+    def start_autostart(self) -> list[dict[str, Any]]:
+        """Start only previously approved servers with explicitly non-interactive grants."""
+        candidates = [
+            sid for sid, record in self.records.items()
+            if record["config"].get("enabled", True)
+            and record["config"].get("autostart", False)
+            and record["config"].get("approved", False)
+        ]
+        started: list[dict[str, Any]] = []
+        for server_id in candidates:
+            cfg = self.records[server_id]["config"]
+            needed = self._required_permissions(cfg)
+            safe_for_autostart = all(
+                isinstance(self.permission_policy.get(capability), dict)
+                and bool(self.permission_policy[capability].get("allowed", False))
+                and not bool(self.permission_policy[capability].get("require_confirmation", True))
+                for capability in needed
+            )
+            if not safe_for_autostart:
+                self._log(server_id, "Autostart skipped: a required capability is denied or requires interactive confirmation.")
+                continue
+            try:
+                started.append(self.connect_server(server_id, confirmed=True))
+            except Exception as exc:
+                self._log(server_id, "Autostart failed: " + str(exc))
+                self.logger.warning("MCP autostart failed for %s: %s", server_id, exc)
+        return started
     def set_enabled(self, server_id: str, enabled: bool) -> dict[str, Any]:
         rec = self.records.get(server_id)
         if not rec:
