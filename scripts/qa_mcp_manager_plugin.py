@@ -217,7 +217,7 @@ def main() -> int:
             report["engine"]["tool_count"] = engine_server["tool_count"]
             required_names = {
                 "pptx_create", "pptx_list_layouts", "pptx_add_slide_with_layout",
-                "pptx_save", "pptx_inspect_slide", "pptx_analyze_presentation_layout",
+                "pptx_save", "pptx_inspect_slide", "pptx_fix_slide_layout", "pptx_analyze_presentation_layout",
             }
             missing = sorted(required_names - set(engine_tools))
             if missing:
@@ -261,17 +261,33 @@ def main() -> int:
                 response = call("pptx_add_slide_with_layout", args_slide)
                 if "error" in response.lower() and "slide" in response.lower():
                     raise RuntimeError("Could not add slide " + str(index + 1) + ": " + response)
+            layout_fixes = []
+            for index in range(len(slides)):
+                print("QA: fixing layout slide " + str(index + 1) + "/10", flush=True)
+                fix_message = call("pptx_fix_slide_layout", {
+                    "slide_index": index,
+                    "fix_overlaps": True,
+                    "fix_bounds": True,
+                    "fix_spacing": True,
+                    "maintain_relative_positions": True,
+                    "presentation": deck_name,
+                })
+                layout_fixes.append({"slide_index": index, "result": fix_message})
+            report["deck"]["layout_fixes"] = layout_fixes
             deck_path = output_dir / "solar_system_fa.pptx"
-            print("QA: saving generated PowerPoint", flush=True)
+            print("QA: saving layout-corrected PowerPoint", flush=True)
             save_message = call("pptx_save", {"path": str(deck_path), "presentation": deck_name})
             if not deck_path.is_file() or deck_path.stat().st_size < 5000:
                 raise RuntimeError("Upstream pptx_save did not create an actual PPTX file: " + save_message)
             report["checks"]["pptx_saved_by_upstream_engine"] = True
 
-            inspect = call("pptx_inspect_slide", {
-                "slide_index": 0, "include_measurements": True, "check_overlaps": True,
-                "presentation": deck_name,
-            })
+            slide_inspections = []
+            for index in range(len(slides)):
+                print("QA: inspecting layout slide " + str(index + 1) + "/10", flush=True)
+                slide_inspections.append(call("pptx_inspect_slide", {
+                    "slide_index": index, "include_measurements": True, "check_overlaps": True,
+                    "presentation": deck_name,
+                }))
             analysis = call("pptx_analyze_presentation_layout", {"presentation": deck_name})
             # Close the child first; Windows can keep native .pyd files locked while
             # the MCP worker is still running, even though python-pptx uses a new process.
@@ -311,7 +327,7 @@ def main() -> int:
                 "text_characters": deck_check["text_chars"],
                 "zip_integrity": True,
                 "python_pptx_reopened": True,
-                "slide_zero_inspection": inspect[:12000],
+                "slide_inspections": [value[:6000] for value in slide_inspections],
                 "layout_analysis": analysis[:20000],
                 "note": (
                     "The pinned upstream chuk-mcp-pptx 0.4.1 creates the default 4:3 python-pptx canvas; "
@@ -325,6 +341,11 @@ def main() -> int:
             report["checks"]["sixteen_by_nine_geometry"] = is_16_9
             report["checks"]["upstream_default_four_by_three"] = is_4_3
             report["checks"]["layout_overlap_analysis_completed"] = True
+            issue_match = re.search(r"Total slides with issues:\\s*(\\d+)", analysis)
+            reported_issue_slides = int(issue_match.group(1)) if issue_match else None
+            report["deck"]["layout_issue_slides"] = reported_issue_slides
+            report["checks"]["layout_analysis_reports_zero_issues"] = reported_issue_slides == 0
+            report["checks"]["layout_analysis_report_available"] = bool(analysis)
 
             manager.disconnect_server("chuk-pptx")
             manager.delete_server("chuk-pptx")
