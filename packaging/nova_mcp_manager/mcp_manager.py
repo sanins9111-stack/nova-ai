@@ -265,6 +265,10 @@ class MCPServerManager:
         env = os.environ.copy()
         env.update(self._resolve_env(cfg.get("env", {})))
         env.update({"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"})
+        if cfg.get("source_dir"):
+            site_packages = self.runtimes_dir / cfg["id"] / "Lib" / "site-packages"
+            if site_packages.is_dir():
+                env["PYTHONPATH"] = str(site_packages) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
         return [command, *cfg.get("args", [])], cwd, env
 
     def add_server(self, config: Mapping[str, Any]) -> dict[str, Any]:
