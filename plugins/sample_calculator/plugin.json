@@ -1,0 +1,50 @@
+{
+  "id": "sample.calculator",
+  "name": "ماشین‌حساب NOVA",
+  "description": "محاسبات پایه با ورودی اعتبارسنجی‌شده.",
+  "version": "1.0.0",
+  "nova_version": ">=0.3.0",
+  "entrypoint": "main.py:create_plugin",
+  "dependencies": [],
+  "permissions": [],
+  "enabled": false,
+  "tools": [
+    {
+      "id": "sample.calculator.calculate",
+      "description": "محاسبه‌ی چهار عمل اصلی",
+      "input": {
+        "type": "object",
+        "properties": {
+          "a": {
+            "type": "number"
+          },
+          "b": {
+            "type": "number"
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "add",
+              "subtract",
+              "multiply",
+              "divide"
+            ]
+          }
+        },
+        "required": [
+          "a",
+          "b",
+          "operation"
+        ]
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "number"
+          }
+        }
+      }
+    }
+  ]
+}

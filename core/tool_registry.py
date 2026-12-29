@@ -96,6 +96,11 @@ class ToolRegistry:
         self._tools[definition.id] = definition
         self.logger.info("Registered tool %s from plugin %s", definition.id, definition.plugin_id)
 
+    def unregister_plugin(self, plugin_id: str) -> None:
+        """Remove every tool owned by a plugin when it is disabled or removed."""
+        for tool_id in [key for key, value in self._tools.items() if value.plugin_id == plugin_id]:
+            self._tools.pop(tool_id, None)
+
     def list_tools(self) -> list[dict[str, str]]:
         return [
             {"id": tool.id, "description": tool.description, "plugin_id": tool.plugin_id}
@@ -106,6 +111,7 @@ class ToolRegistry:
         return [
             {
                 "id": tool.id,
+                "plugin_id": tool.plugin_id,
                 "description": tool.description,
                 "input_schema": tool.input_schema,
                 "output_schema": tool.output_schema,

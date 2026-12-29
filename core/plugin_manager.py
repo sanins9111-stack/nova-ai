@@ -1,159 +1,195 @@
-"""Manifest-driven local plugin discovery and loading."""
+"""External, manifest-driven NOVA plugin discovery and lifecycle."""
 from __future__ import annotations
-
-import importlib.util
-import hashlib
-import logging
-import re
-import sys
-from pathlib import Path
+import hashlib, importlib.util, json, logging, os, re, shutil, sys, zipfile
+from pathlib import Path, PurePosixPath
 from typing import Any
-
 import yaml
-
 from core.exceptions import PluginError
 from core.event_bus import EventBus
 from core.tool_registry import ToolRegistry
 from interfaces.plugin_interface import PluginContext
 
-_REQUIRED_FIELDS = {
-    "name", "id", "version", "description", "repository", "license",
-    "entrypoint", "dependencies", "capabilities", "permissions", "enabled",
-}
-_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$")
-
+ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{1,63}$")
+VER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$")
+PERMISSIONS = {"filesystem.read","filesystem.write","network.access","process.execute","user_data.access","nova.tools","system.info"}
 
 class PluginManager:
-    def __init__(
-        self,
-        *,
-        root: Path,
-        plugin_settings: dict[str, Any],
-        tool_registry: ToolRegistry,
-        event_bus: EventBus,
-        logger: logging.Logger | None = None,
-    ) -> None:
-        self.root = root.resolve()
-        self.plugin_settings = plugin_settings
-        self.tool_registry = tool_registry
-        self.event_bus = event_bus
-        self.logger = logger or logging.getLogger(__name__)
-        self.plugin_dirs = plugin_settings.get("plugin_dirs", ["plugins"])
-        self.overrides = plugin_settings.get("enabled", {})
-        if not isinstance(self.overrides, dict):
-            self.overrides = {}
+    """Python plugins run in-process with NOVA's OS identity; this is NOT a sandbox."""
+    def __init__(self, *, root: Path, plugin_settings: dict[str,Any], tool_registry: ToolRegistry,
+                 event_bus: EventBus, logger: logging.Logger|None=None):
+        self.root=root.resolve(); self.settings=plugin_settings; self.registry=tool_registry
+        self.events=event_bus; self.log=logger or logging.getLogger(__name__)
+        self.enabled=dict(plugin_settings.get("enabled",{})); self.modules={}; self.states={}
+        local=Path(os.getenv("LOCALAPPDATA",str(Path.home()/"AppData/Local")))
+        self.state_path=local/"NOVA_AI"/"plugin_state.json"
+        try:
+            saved=json.loads(self.state_path.read_text(encoding="utf-8"))
+            if isinstance(saved,dict) and isinstance(saved.get("enabled"),dict):
+                self.enabled.update({str(k):bool(v) for k,v in saved["enabled"].items()})
+        except (OSError,ValueError,TypeError):
+            pass
+        roots=[(local/"NOVA_AI"/"plugins").resolve()]
+        for item in plugin_settings.get("plugin_dirs",["plugins"]):
+            p=Path(str(item)).expanduser()
+            roots.append((p if p.is_absolute() else self.root/p).resolve())
+        executable_root = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else self.root.parent
+        roots.append((executable_root / "plugins").resolve())
+        self.roots=list(dict.fromkeys(roots))
+        for p in self.roots: p.mkdir(parents=True,exist_ok=True)
 
-    def load_enabled_plugins(self) -> list[str]:
-        loaded: list[str] = []
-        for relative_dir in self.plugin_dirs:
-            base = (self.root / str(relative_dir)).resolve()
-            if not base.is_relative_to(self.root) or not base.is_dir():
-                self.logger.warning("Ignoring invalid plugin directory: %s", relative_dir)
-                continue
-            for plugin_dir in sorted(path for path in base.iterdir() if path.is_dir()):
-                manifest_path = plugin_dir / "plugin.yaml"
-                if not manifest_path.is_file():
-                    continue
+    def _manifest_path(self, folder):
+        return next((folder/n for n in ("plugin.json","plugin.yaml","plugin.yml") if (folder/n).is_file()),None)
+
+    def _read(self,path):
+        try:
+            raw=path.read_text(encoding="utf-8")
+            data=json.loads(raw) if path.suffix==".json" else yaml.safe_load(raw)
+        except Exception as exc: raise PluginError(f"Invalid manifest: {exc}") from exc
+        if not isinstance(data,dict): raise PluginError("Manifest must be an object")
+        data.setdefault("tools",[]); data.setdefault("permissions",[]); data.setdefault("nova_version","*")
+        for key in ("id","name","version","description","entrypoint","tools","permissions"):
+            if key not in data: raise PluginError(f"Missing manifest field: {key}")
+        if not ID_RE.fullmatch(str(data["id"])) or not VER_RE.fullmatch(str(data["version"])):
+            raise PluginError("Invalid plugin id or semantic version")
+        if not isinstance(data["tools"],list) or not isinstance(data["permissions"],list):
+            raise PluginError("tools and permissions must be arrays")
+        unknown=set(map(str,data["permissions"]))-PERMISSIONS
+        if unknown: raise PluginError(f"Unknown permissions: {sorted(unknown)}")
+        return data
+
+    def scan(self):
+        found={}
+        for base in self.roots:
+            for folder in sorted(base.iterdir()) if base.is_dir() else []:
+                if not folder.is_dir() or folder.name.startswith("."): continue
+                path=self._manifest_path(folder)
+                if not path: continue
                 try:
-                    manifest = self._read_manifest(manifest_path)
-                    enabled = bool(manifest["enabled"]) and bool(self.overrides.get(manifest["id"], True))
-                    if not enabled:
-                        continue
-                    self._check_dependencies(manifest["dependencies"])
-                    self._load_plugin(plugin_dir, manifest)
-                    loaded.append(manifest["id"])
-                    self.event_bus.publish("plugin.loaded", {"plugin_id": manifest["id"]})
-                    self.logger.info("Loaded plugin %s v%s", manifest["id"], manifest["version"])
+                    m=self._read(path); pid=m["id"]
+                    if pid in found: raise PluginError("Duplicate plugin id")
+                    active=pid in self.modules
+                    found[pid]={"id":pid,"name":m["name"],"description":m["description"],
+                        "version":m["version"],"nova_version":m["nova_version"],"path":str(folder),
+                        "enabled":bool(self.enabled.get(pid,False) or active),
+                        "status":"active" if active else ("ready" if self.enabled.get(pid,False) else "disabled"),
+                        "tools":m["tools"],"permissions":m["permissions"],"error":None}
                 except Exception as exc:
-                    self.logger.exception("Plugin in %s was not loaded: %s", plugin_dir, exc)
-                    self.event_bus.publish("plugin.failed", {"path": str(plugin_dir), "error": str(exc)})
+                    found[folder.name]={"id":folder.name,"name":folder.name,"description":"",
+                        "version":"","path":str(folder),"enabled":False,"status":"error",
+                        "tools":[],"permissions":[],"error":str(exc)}
+        for pid in set(self.modules)-set(found): self.disable(pid)
+        self.states=found
+        return self.list()
+
+    def list(self): return [dict(v) for v in sorted(self.states.values(),key=lambda x:x["id"])]
+
+    def _save_state(self):
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        temporary=self.state_path.with_suffix(".tmp")
+        temporary.write_text(json.dumps({"enabled":self.enabled},indent=2),encoding="utf-8")
+        temporary.replace(self.state_path)
+
+
+    def load_enabled_plugins(self):
+        self.scan(); loaded=[]
+        for pid,item in list(self.states.items()):
+            if self.enabled.get(pid,False):
+                try: self.enable(pid); loaded.append(pid)
+                except Exception as exc: item.update(status="error",error=str(exc),enabled=False); self.log.exception("Plugin load failed: %s",pid)
         return loaded
 
-    def _read_manifest(self, path: Path) -> dict[str, Any]:
-        try:
-            data = yaml.safe_load(path.read_text(encoding="utf-8"))
-        except (OSError, yaml.YAMLError) as exc:
-            raise PluginError(f"Cannot read plugin manifest {path}: {exc}") from exc
-        if not isinstance(data, dict):
-            raise PluginError(f"Manifest must be a YAML mapping: {path}")
-        missing = _REQUIRED_FIELDS - set(data)
-        if missing:
-            raise PluginError(f"Manifest is missing required fields: {sorted(missing)}")
-        if not _VERSION_RE.match(str(data["version"])):
-            raise PluginError(f"Plugin version must be semantic x.y.z: {data['version']}")
-        for field in ("dependencies", "capabilities", "permissions"):
-            if not isinstance(data[field], list):
-                raise PluginError(f"Manifest field '{field}' must be a list")
-        if not isinstance(data["enabled"], bool):
-            raise PluginError("Manifest field 'enabled' must be boolean")
-        return data
-
-    @staticmethod
-    def _check_dependencies(dependencies: list[Any]) -> None:
-        missing = []
-        for dependency in dependencies:
-            package = str(dependency).strip()
-            if not package:
-                continue
-            # Manifest dependencies may contain PEP 508 version constraints.
-            import_name = re.split(r"[<>=!~;\[]", package, maxsplit=1)[0].strip()
-            import_name = import_name.replace("-", "_")
-            try:
-                if importlib.util.find_spec(import_name) is None:
-                    missing.append(package)
-            except (ImportError, ValueError):
-                missing.append(package)
-        if missing:
-            raise PluginError(f"Missing plugin dependencies: {', '.join(missing)}. Install them manually.")
-
-    @staticmethod
-    def _read_plugin_config(path: Path) -> dict[str, Any]:
-        if not path.is_file():
-            return {}
-        try:
-            data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        except (OSError, yaml.YAMLError) as exc:
-            raise PluginError(f"Cannot read plugin config {path}: {exc}") from exc
-        if not isinstance(data, dict):
-            raise PluginError(f"Plugin config must be a YAML mapping: {path}")
-        return data
-
-    def _load_plugin(self, plugin_dir: Path, manifest: dict[str, Any]) -> None:
-        module_part, separator, factory_name = str(manifest["entrypoint"]).partition(":")
-        if not separator or not module_part.endswith(".py") or not factory_name:
-            raise PluginError("entrypoint must use the form 'module.py:factory_name'")
-        module_path = (plugin_dir / module_part).resolve()
-        if not module_path.is_relative_to(plugin_dir.resolve()) or not module_path.is_file():
-            raise PluginError(f"Plugin entrypoint file not found or outside plugin directory: {module_part}")
-        safe_id = re.sub(r"[^a-zA-Z0-9_]", "_", str(manifest["id"]))
-        suffix = hashlib.sha1(str(manifest["id"]).encode("utf-8")).hexdigest()[:8]
-        module_name = f"nova_plugin_{safe_id}_{suffix}"
-        spec = importlib.util.spec_from_file_location(module_name, module_path)
-        if spec is None or spec.loader is None:
-            raise PluginError(f"Cannot import plugin entrypoint: {module_path}")
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[module_name] = module
+    def enable(self,pid):
+        item=self.states.get(pid)
+        if not item: self.scan(); item=self.states.get(pid)
+        if not item or item["status"]=="error": raise PluginError("Plugin missing or invalid")
+        if pid in self.modules: return dict(item)
+        folder=Path(item["path"]).resolve(); m=self._read(self._manifest_path(folder))
+        module_part,sep,factory_name=str(m["entrypoint"]).partition(":")
+        entry=(folder/module_part).resolve()
+        if not sep or not module_part.endswith(".py") or not entry.is_relative_to(folder) or not entry.is_file():
+            raise PluginError("entrypoint must be a safe path like main.py:create_plugin")
+        missing=[]
+        for dep in m.get("dependencies",[]):
+            name=re.split(r"[<>=!~;\[]",str(dep),maxsplit=1)[0].replace("-","_").strip()
+            if name and importlib.util.find_spec(name) is None: missing.append(str(dep))
+        if missing: raise PluginError("Dependencies unavailable in bundled NOVA runtime: "+", ".join(missing))
+        module_name="nova_plugin_"+re.sub(r"\W","_",pid)+"_"+hashlib.sha1(pid.encode()).hexdigest()[:8]
+        spec=importlib.util.spec_from_file_location(module_name,entry)
+        if not spec or not spec.loader: raise PluginError("Could not load plugin entrypoint")
+        module=importlib.util.module_from_spec(spec); sys.modules[module_name]=module
         try:
             spec.loader.exec_module(module)
-            factory = getattr(module, factory_name, None)
-            if not callable(factory):
-                raise PluginError(f"Factory '{factory_name}' is not callable")
-            permissions = {str(item) for item in manifest["permissions"]}
-            plugin_config = self._read_plugin_config(plugin_dir / "config.yaml")
-            context = PluginContext(
-                plugin_id=str(manifest["id"]),
-                logger=self.logger,
-                plugin_dir=plugin_dir,
-                config=plugin_config,
-                register_tool=lambda definition: self.tool_registry.register(
-                    definition, declared_permissions=permissions
-                ),
-            )
-            plugin = factory(context)
-            register = getattr(plugin, "register", None)
-            if not callable(register):
-                raise PluginError("Plugin instance must define register(context)")
-            register(context)
-        except Exception:
-            sys.modules.pop(module_name, None)
+            factory=getattr(module,factory_name,None)
+            if not callable(factory): raise PluginError("Plugin factory is not callable")
+            cfg=folder/"config.yaml"; config=yaml.safe_load(cfg.read_text(encoding="utf-8")) if cfg.is_file() else {}
+            ctx=PluginContext(plugin_id=pid,logger=self.log,plugin_dir=folder,config=config or {},
+                register_tool=lambda d:self.registry.register(d,declared_permissions=set(m["permissions"])))
+            instance=factory(ctx); register=getattr(instance,"register",None)
+            if not callable(register): raise PluginError("Plugin must implement register(context)")
+            register(ctx)
+            declared_ids = {str(tool.get("id")) for tool in m["tools"] if isinstance(tool, dict) and tool.get("id")}
+            if declared_ids:
+                actual_ids = {tool["id"] for tool in self.registry.describe_tools()
+                              if tool.get("plugin_id") == pid}
+                if actual_ids != declared_ids:
+                    raise PluginError(f"Manifest tools do not match registered tools: declared={sorted(declared_ids)}, actual={sorted(actual_ids)}")
+        except Exception as exc:
+            self.registry.unregister_plugin(pid); sys.modules.pop(module_name,None)
+            item.update(enabled=False,status="error",error=str(exc))
+            self.enabled[pid]=False
+            self._save_state()
             raise
+        self.modules[pid]=module_name; self.enabled[pid]=True; self._save_state()
+        item.update(enabled=True,status="active",error=None); self.events.publish("plugin.loaded",{"plugin_id":pid})
+        return dict(item)
+
+    def disable(self,pid):
+        item=self.states.get(pid)
+        if not item: raise PluginError("Plugin not found")
+        self.registry.unregister_plugin(pid)
+        name=self.modules.pop(pid,None)
+        if name: sys.modules.pop(name,None)
+        self.enabled[pid]=False; self._save_state(); item.update(enabled=False,status="disabled")
+        return dict(item)
+
+    def install_zip(self,archive:Path):
+        if archive.stat().st_size>50*1024*1024: raise PluginError("ZIP exceeds 50 MB")
+        stage=self.roots[0]/".staging"; shutil.rmtree(stage,ignore_errors=True); stage.mkdir()
+        try:
+            with zipfile.ZipFile(archive) as z:
+                members=z.infolist()
+                if len(members)>2000: raise PluginError("Too many ZIP entries")
+                roots=set(); total=0
+                for item in members:
+                    rel=PurePosixPath(item.filename.replace("\\","/"))
+                    if rel.is_absolute() or ".." in rel.parts or not rel.parts or ":" in rel.parts[0]:
+                        raise PluginError("Unsafe ZIP path")
+                    total+=item.file_size
+                    if total>100*1024*1024: raise PluginError("ZIP expands beyond 100 MB")
+                    if (item.external_attr>>16)&0o170000==0o120000: raise PluginError("ZIP symlink rejected")
+                    roots.add(rel.parts[0])
+                if len(roots)!=1: raise PluginError("ZIP must contain one top-level plugin folder")
+                for item in members:
+                    if item.is_dir():
+                        continue
+                    rel = PurePosixPath(item.filename.replace("\\", "/"))
+                    destination = (stage.joinpath(*rel.parts)).resolve()
+                    if not destination.is_relative_to(stage.resolve()):
+                        raise PluginError("ZIP entry escapes staging directory")
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    with z.open(item, "r") as source, destination.open("wb") as target:
+                        shutil.copyfileobj(source, target)
+            folder=stage/next(iter(roots)); manifest=self._read(self._manifest_path(folder))
+            dest=self.roots[0]/manifest["id"]
+            if dest.exists(): raise PluginError("Plugin id already installed")
+            folder.replace(dest)
+            self.scan()
+            return dict(self.states[manifest["id"]])
+        finally: shutil.rmtree(stage,ignore_errors=True)
+
+    def remove(self,pid):
+        item=self.states.get(pid)
+        if not item: raise PluginError("Plugin not found")
+        self.disable(pid); folder=Path(item["path"]).resolve()
+        if not any(folder.is_relative_to(root) for root in self.roots): raise PluginError("Unsafe plugin path")
+        shutil.rmtree(folder); self.states.pop(pid,None)

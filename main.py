@@ -70,6 +70,7 @@ def build_runtime(
         "permissions": permissions,
         "registry": registry,
         "plugins": loaded_plugins,
+        "plugin_manager": plugin_manager,
         "tasks": task_manager,
         "router": router,
         "logger": logger,

@@ -70,12 +70,27 @@ class ModelManager:
         required = int(model_size * 1.15) + reserve
         available = available_ram + available_vram
         if available < required:
-            available_gb = available / (1024 ** 3)
-            required_gb = required / (1024 ** 3)
-            raise ModelError(
-                f"Model '{model}' is estimated to need {required_gb:.1f} GiB including safety reserve, "
-                f"but only {available_gb:.1f} GiB combined RAM/VRAM is currently available. "
-                "Close memory-heavy applications or choose a smaller Ollama model/context."
+            # Do not manually move model tensors to disk. Ollama owns CPU/GPU
+            # placement and Windows owns paging. A configured pagefile is a
+            # last-resort capacity signal, not fast memory.
+            try:
+                swap_free = int(psutil.swap_memory().free)
+            except Exception:
+                swap_free = 0
+            effective = available + swap_free
+            if effective < required:
+                available_gb = available / (1024 ** 3)
+                swap_gb = swap_free / (1024 ** 3)
+                required_gb = required / (1024 ** 3)
+                raise ModelError(
+                    f"Model '{model}' is estimated to need {required_gb:.1f} GiB including safety reserve, "
+                    f"but only {available_gb:.1f} GiB RAM/VRAM and {swap_gb:.1f} GiB free pagefile are visible. "
+                    "Close memory-heavy applications or choose a smaller Ollama model/context."
+                )
+            self.logger.warning(
+                "RAM/VRAM preflight is short by %.2f GiB; %.2f GiB pagefile is free. "
+                "Continuing and letting Ollama/Windows manage CPU offload and paging; SSD paging may be very slow.",
+                (required - available) / (1024 ** 3), swap_free / (1024 ** 3),
             )
         self.logger.info(
             "Resource preflight passed for %s: model_size=%.2f GiB combined_available=%.2f GiB",

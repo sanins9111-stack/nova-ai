@@ -1,5 +1,9 @@
 # Default-deny. A capability must be granted here AND declared in its plugin manifest.
 capabilities:
+  system.info:
+    allowed: true
+    require_confirmation: true
+    reason: "The plugin reads aggregate CPU and memory statistics."
   filesystem.read:
     allowed: false
     require_confirmation: true

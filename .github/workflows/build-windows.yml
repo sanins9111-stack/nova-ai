@@ -179,6 +179,20 @@ jobs:
           compression-level: 0
           retention-days: 14
 
+      - name: Package external sample plugins
+        shell: pwsh
+        run: |
+          Compress-Archive -Path 'plugins/sample_calculator' -DestinationPath 'dist/NOVA-Sample-Calculator.zip' -Force
+          Compress-Archive -Path 'plugins/sample_system_info' -DestinationPath 'dist/NOVA-Sample-System-Info.zip' -Force
+
+      - name: Upload sample plugin packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: NOVA-Plugin-Samples
+          path: dist/NOVA-Sample-*.zip
+          if-no-files-found: error
+          retention-days: 30
+
   release:
     name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')

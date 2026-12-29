@@ -19,6 +19,19 @@ class LocalApiSecurityTests(unittest.TestCase):
     def tearDown(self):
         api.API_TOKEN = self.previous_token
 
+    def test_plugin_zip_upload_cors_preflight_allows_put(self):
+        response = self.client.options(
+            "/api/plugins/install",
+            headers={
+                "Origin": "http://tauri.localhost",
+                "Access-Control-Request-Method": "PUT",
+                "Access-Control-Request-Headers": "authorization,content-type",
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        allowed_methods = response.headers.get("access-control-allow-methods", "")
+        self.assertIn("PUT", allowed_methods)
+
     def test_api_rejects_missing_local_token(self):
         response = self.client.get("/api/health")
         self.assertEqual(response.status_code, 401)

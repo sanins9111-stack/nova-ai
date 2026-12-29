@@ -6,6 +6,8 @@ import logging
 import os
 import secrets
 import subprocess
+import sys
+import tempfile
 import threading
 import uuid
 from pathlib import Path
@@ -38,7 +40,7 @@ app.add_middleware(
         "https://tauri.localhost",
     ],
     allow_credentials=False,
-    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
 )
 active: dict[str, threading.Event] = {}
@@ -70,6 +72,11 @@ class SettingsPatch(BaseModel):
 
 class PermissionDecision(BaseModel):
     approved: bool
+
+
+class PluginCapabilityPatch(BaseModel):
+    allowed: bool
+    require_confirmation: bool = True
 
 
 class ModelRolesPatch(BaseModel):
@@ -119,6 +126,16 @@ def _save_local_settings() -> None:
 
 
 _load_local_settings()
+
+PLUGIN_PERMISSIONS_FILE = DATA_DIR / "plugin_permissions.local.json"
+try:
+    if PLUGIN_PERMISSIONS_FILE.is_file():
+        saved_permissions = json.loads(PLUGIN_PERMISSIONS_FILE.read_text(encoding="utf-8"))
+        if isinstance(saved_permissions, dict):
+            runtime["permissions"].policy.update(saved_permissions)
+except (OSError, ValueError, TypeError):
+    logging.getLogger("nova.api").exception("Could not load local plugin permission overrides.")
+
 
 
 @app.middleware("http")
@@ -398,9 +415,102 @@ def stop_chat(request_id: str):
 
 @app.get("/api/plugins")
 def plugins():
-    return {"loaded": runtime["plugins"], "tools": runtime["registry"].list_tools()}
+    manager = runtime["plugin_manager"]
+    return {"plugins": manager.scan(), "tools": runtime["registry"].describe_tools(),
+            "directories": [str(path) for path in manager.roots]}
 
 
+@app.post("/api/plugins/refresh")
+def refresh_plugins():
+    manager = runtime["plugin_manager"]
+    return {"plugins": manager.scan(), "tools": runtime["registry"].describe_tools()}
+
+
+@app.post("/api/plugins/{plugin_id}/enable")
+def enable_plugin(plugin_id: str):
+    try:
+        item = runtime["plugin_manager"].enable(plugin_id)
+        return {"plugin": item, "tools": runtime["registry"].describe_tools()}
+    except Exception as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/api/plugins/{plugin_id}/disable")
+def disable_plugin(plugin_id: str):
+    try:
+        item = runtime["plugin_manager"].disable(plugin_id)
+        return {"plugin": item, "tools": runtime["registry"].describe_tools()}
+    except Exception as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.delete("/api/plugins/{plugin_id}")
+def remove_plugin(plugin_id: str):
+    try:
+        runtime["plugin_manager"].remove(plugin_id)
+        return {"ok": True, "plugins": runtime["plugin_manager"].scan()}
+    except Exception as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.put("/api/plugins/install")
+async def install_plugin(request: Request):
+    # Raw ZIP upload avoids adding a multipart dependency to the frozen backend.
+    payload = await request.body()
+    if not payload or len(payload) > 50 * 1024 * 1024:
+        raise HTTPException(413, "ZIP must be between 1 byte and 50 MB")
+    if not payload.startswith(b"PK"):
+        raise HTTPException(400, "Upload must be a ZIP archive")
+    temp_root = DATA_DIR / "plugin_uploads"
+    temp_root.mkdir(parents=True, exist_ok=True)
+    temp_file = temp_root / (str(uuid.uuid4()) + ".zip")
+    try:
+        temp_file.write_bytes(payload)
+        item = runtime["plugin_manager"].install_zip(temp_file)
+        return {"plugin": item, "plugins": runtime["plugin_manager"].list()}
+    except Exception as exc:
+        raise HTTPException(400, str(exc)) from exc
+    finally:
+        temp_file.unlink(missing_ok=True)
+
+
+@app.get("/api/plugins/permissions")
+def plugin_permissions():
+    return {"capabilities": runtime["permissions"].policy}
+
+
+@app.patch("/api/plugins/permissions/{capability}")
+def patch_plugin_permission(capability: str, body: PluginCapabilityPatch):
+    allowed_names = {"filesystem.read", "filesystem.write", "network.access",
+                     "process.execute", "user_data.access", "nova.tools", "system.info"}
+    if capability not in allowed_names:
+        raise HTTPException(404, "Unknown plugin capability")
+    # Keep confirmations mandatory for capabilities that can expose or alter user resources.
+    must_confirm = capability != "system.info" or body.allowed
+    rule = {"allowed": body.allowed, "require_confirmation": bool(body.require_confirmation or must_confirm),
+            "reason": f"User-managed NOVA plugin capability: {capability}"}
+    runtime["permissions"].policy[capability] = rule
+    PLUGIN_PERMISSIONS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    temporary = PLUGIN_PERMISSIONS_FILE.with_suffix(".tmp")
+    temporary.write_text(json.dumps(runtime["permissions"].policy, indent=2), encoding="utf-8")
+    temporary.replace(PLUGIN_PERMISSIONS_FILE)
+    return {"capability": capability, "rule": rule}
+
+
+@app.post("/api/plugins/open-folder")
+def open_plugin_folder():
+    paths = runtime["plugin_manager"].roots
+    target = paths[0]
+    try:
+        if os.name == "nt":
+            os.startfile(str(target))
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", str(target)])
+        else:
+            subprocess.Popen(["xdg-open", str(target)])
+    except Exception as exc:
+        raise HTTPException(500, f"Could not open plugin directory: {exc}") from exc
+    return {"ok": True, "path": str(target)}
 
 
 @app.post("/api/shutdown")

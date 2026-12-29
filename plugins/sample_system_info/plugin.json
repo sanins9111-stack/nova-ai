@@ -1,0 +1,28 @@
+{
+  "id": "sample.system_info",
+  "name": "اطلاعات سیستم",
+  "description": "نمایش آمار غیرحساس حافظه و پردازنده.",
+  "version": "1.0.0",
+  "nova_version": ">=0.3.0",
+  "entrypoint": "main.py:create_plugin",
+  "dependencies": [
+    "psutil>=6.1,<8"
+  ],
+  "permissions": [
+    "system.info"
+  ],
+  "enabled": false,
+  "tools": [
+    {
+      "id": "sample.system_info.summary",
+      "description": "گزارش RAM و CPU",
+      "input": {
+        "type": "object",
+        "properties": {}
+      },
+      "output": {
+        "type": "object"
+      }
+    }
+  ]
+}
