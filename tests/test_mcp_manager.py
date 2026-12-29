@@ -238,6 +238,15 @@ class MCPServerManagerTests(unittest.TestCase):
         self.assertEqual(self.manager.summary("local-tools")["status"], "error")
         self.assertEqual(self.registry.list_tools(), [])
 
+    def test_child_environment_does_not_inherit_unrelated_host_secrets(self):
+        os.environ["NOVA_MCP_QA_SECRET"] = "host-secret-should-not-leak"
+        self.add_stdio()
+        command, cwd, env = self.manager._build_stdio(self.manager.records["local-tools"]["config"])
+        self.assertNotIn("NOVA_MCP_QA_SECRET", env)
+        self.assertNotIn("host-secret-should-not-leak", repr(env))
+        self.assertEqual(env["PYTHONUTF8"], "1")
+        os.environ.pop("NOVA_MCP_QA_SECRET", None)
+
     def test_json_config_import_and_sensitive_values_must_be_environment_references(self):
         items = self.manager.import_json_config({
             "mcpServers": {
