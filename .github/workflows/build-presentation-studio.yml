@@ -99,6 +99,7 @@ jobs:
           & $python -c "import sys, mcp, chuk_mcp_pptx, pptx; print('Private runtime:', sys.version); print('Chuk:', chuk_mcp_pptx.__file__); print('MCP:', mcp.__file__); print('python-pptx:', pptx.__version__)"
           if ($LASTEXITCODE -ne 0) { throw 'Private engine runtime import smoke test failed.' }
           & $python -m pip freeze | Out-File -FilePath (Join-Path $bundle 'runtime/DEPENDENCIES.txt') -Encoding utf8
+          Copy-Item (Join-Path $env:CHUK_ENGINE 'LICENSE') (Join-Path $bundle 'licenses/CHUK-MCP-PPTX-LICENSE.txt') -Force
 
       - name: Build and verify 10-slide Persian solar-system presentation with the Chuk engine
         shell: pwsh
