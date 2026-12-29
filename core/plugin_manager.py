@@ -206,6 +206,16 @@ class PluginManager:
             return dict(self.states[manifest["id"]])
         finally: shutil.rmtree(stage,ignore_errors=True)
 
+    def shutdown(self):
+        """Stop plugin-owned child processes without changing persisted enablement."""
+        for pid, instance in list(self.instances.items()):
+            stop = getattr(instance, "shutdown", None)
+            if callable(stop):
+                try:
+                    stop()
+                except Exception:
+                    self.log.exception("Plugin shutdown failed: %s", pid)
+
     def remove(self,pid):
         item=self.states.get(pid)
         if not item: raise PluginError("Plugin not found")
