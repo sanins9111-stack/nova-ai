@@ -215,6 +215,17 @@ class DynamicPluginLifecycleTests(unittest.TestCase):
         self.assertEqual(installed["id"], "test.zipped")
         self.assertEqual(self.manager.scan()[0]["id"], "test.zipped")
 
+    def test_plugin_enablement_is_persisted(self):
+        import json
+        self._write_plugin(self.plugin_root / "persistent")
+        self.manager.scan()
+        self.manager.enable("test.dynamic")
+        state = json.loads(self.manager.state_path.read_text(encoding="utf-8"))
+        self.assertTrue(state["enabled"]["test.dynamic"])
+        self.manager.disable("test.dynamic")
+        state = json.loads(self.manager.state_path.read_text(encoding="utf-8"))
+        self.assertFalse(state["enabled"]["test.dynamic"])
+
     def test_zip_traversal_is_rejected(self):
         archive = self.root / "bad.zip"
         with zipfile.ZipFile(archive, "w") as z:
