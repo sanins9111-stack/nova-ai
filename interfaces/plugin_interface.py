@@ -31,6 +31,8 @@ class PluginContext:
     config: Mapping[str, Any]
     register_tool: Callable[[ToolDefinition], None]
     unregister_tool: Callable[[str], None] | None = None
+    authorize: Callable[[str, tuple[str, ...]], None] | None = None
+    permission_policy: Mapping[str, Any] | None = None
 
 
 class PluginInterface(Protocol):
