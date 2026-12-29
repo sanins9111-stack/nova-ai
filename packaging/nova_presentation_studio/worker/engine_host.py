@@ -6,9 +6,6 @@ by the upstream project.
 """
 from __future__ import annotations
 
-import asyncio
-from typing import Any
-
 from pptx.util import Inches
 
 # Import server first so its local artifact store is initialized before the
