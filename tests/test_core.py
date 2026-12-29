@@ -201,6 +201,7 @@ class DynamicPluginLifecycleTests(unittest.TestCase):
         self.assertEqual(self.manager.scan()[0]["status"], "disabled")
         self.manager.enable("test.dynamic")
         self.assertIn("test.dynamic.run", {x["id"] for x in self.registry.list_tools()})
+        self.assertEqual(self.registry.execute("test.dynamic.run", {}), {"ok": True})
         self.manager.disable("test.dynamic")
         self.assertNotIn("test.dynamic.run", {x["id"] for x in self.registry.list_tools()})
 
