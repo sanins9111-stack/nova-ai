@@ -323,6 +323,34 @@ class MCPServerManagerTests(unittest.TestCase):
         with self.assertRaises(MCPManagerError):
             self.manager.import_zip(archive)
 
+    def test_autostart_runs_only_preapproved_servers_with_noninteractive_policy(self):
+        self.manager.add_server({
+            "id": "autostart-server",
+            "name": "Approved autostart",
+            "transport": "stdio",
+            "runtime": "system",
+            "command": sys.executable,
+            "args": ["-u", str(self.server_path)],
+            "cwd": str(self.root),
+            "permissions": [],
+            "autostart": True,
+            "approved": True,
+            "enabled": True,
+            "timeout_seconds": 2,
+        })
+        self.policy.policy["process.execute"]["require_confirmation"] = True
+        started = self.manager.start_autostart()
+        self.assertEqual(started, [])
+        self.assertEqual(self.manager.summary("autostart-server")["status"], "stopped")
+        self.assertTrue(any("Autostart skipped" in line for line in self.manager.get_logs("autostart-server")))
+
+        self.policy.policy["process.execute"]["require_confirmation"] = False
+        started = self.manager.start_autostart()
+        self.assertEqual(len(started), 1)
+        self.assertEqual(started[0]["status"], "connected")
+        self.manager.disconnect_server("autostart-server")
+        self.manager.delete_server("autostart-server")
+
     def test_server_state_persists_without_auto_start(self):
         self.add_stdio()
         second = MCPServerManager(self.context)
