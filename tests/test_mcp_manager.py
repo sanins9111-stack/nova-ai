@@ -189,6 +189,39 @@ class MCPServerManagerTests(unittest.TestCase):
         result = self.registry.execute(selected["tool_name"], selected["tool_input"])
         self.assertEqual(result["content"][0]["text"], "72")
 
+    def test_router_runs_the_tool_selected_by_the_real_executor(self):
+        self.add_stdio()
+        server = self.manager.connect_server("local-tools", confirmed=True)
+        tool_id = server["tools"][0]["tool_id"]
+
+        class FakeClient:
+            def list_models(self):
+                return ["fake-planner", "fake-coder"]
+
+        class FakeModelManager:
+            logger = logging.getLogger("test.router.coder")
+            model_roles = {"planner": "fake-planner", "executor": "fake-coder"}
+            client = FakeClient()
+            def chat(self, role, messages, response_format=None):
+                return json.dumps({
+                    "route": "tool",
+                    "tool_name": tool_id,
+                    "tool_input": {"a": 6, "b": 7},
+                })
+
+        class FakePlanner:
+            def __init__(self):
+                self.model_manager = FakeModelManager()
+            def create_plan(self, request, tools):
+                return SimpleNamespace(route="code", task=request, tool_name=None, tool_input=None)
+            def finalize(self, request, result, source):
+                return "Coder tool result: " + str(result)
+
+        router = Router(FakePlanner(), Executor(FakeModelManager()), self.registry)
+        answer = router.handle("Write code to multiply 6 by 7 using the available MCP tool.")
+        self.assertIn("42", answer)
+        self.assertIn("mcp.local-tools.multiply", answer)
+
     def test_http_rejects_plain_http_remote_and_url_credentials(self):
         with self.assertRaises(MCPManagerError):
             self.manager.add_server({
