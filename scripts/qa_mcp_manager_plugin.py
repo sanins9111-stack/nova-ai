@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import traceback
 import time
 from pathlib import Path
 
@@ -93,6 +94,7 @@ def main() -> int:
 
     original_local = os.environ.get("LOCALAPPDATA")
     original_data_dir = os.environ.get("NOVA_DATA_DIR")
+    plugin_manager = None
     report: dict = {"checks": {}, "deck": {}, "engine": {}, "passed": False}
     args.output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -301,7 +303,6 @@ def main() -> int:
 
             manager.disconnect_server("chuk-pptx")
             manager.delete_server("chuk-pptx")
-            manager.delete_server("echo-smoke")
             plugin_manager.disable("nova.mcp.manager")
             assert "nova.mcp.manager" not in plugin_manager.instances
             assert not any(item["plugin_id"] == "nova.mcp.manager" for item in registry.describe_tools())
@@ -312,7 +313,16 @@ def main() -> int:
             report["checks"]["all_required_mcp_smoke_checks"] = True
             report["passed"] = True
 
+    except Exception as exc:
+        report["error"] = str(exc)
+        report["traceback"] = traceback.format_exc()
+        report["passed"] = False
     finally:
+        if plugin_manager is not None:
+            try:
+                plugin_manager.shutdown()
+            except Exception:
+                report["shutdown_error"] = traceback.format_exc()
         if original_local is None:
             os.environ.pop("LOCALAPPDATA", None)
         else:
