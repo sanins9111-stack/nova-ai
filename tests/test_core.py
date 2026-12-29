@@ -1,5 +1,6 @@
 from __future__ import annotations
 import tempfile
+import zipfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock
@@ -146,6 +147,73 @@ class PluginTests(unittest.TestCase):
         loaded = manager.load_enabled_plugins()
         self.assertIn("example.echo", loaded)
         self.assertIn("example.echo", {item["id"] for item in registry.list_tools()})
+
+
+
+class DynamicPluginLifecycleTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.plugin_root = self.root / "plugins"
+        self.plugin_root.mkdir()
+        self.registry = ToolRegistry(PermissionManager({"capabilities": {}}))
+        self.manager = PluginManager(
+            root=self.root, plugin_settings={"plugin_dirs": ["plugins"]},
+            tool_registry=self.registry, event_bus=EventBus(),
+        )
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def _write_plugin(self, folder: Path, plugin_id="test.dynamic"):
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "plugin.json").write_text(
+            __import__("json").dumps({
+                "id": plugin_id, "name": "Dynamic", "description": "test",
+                "version": "1.0.0", "nova_version": ">=0.3.0",
+                "entrypoint": "main.py:create_plugin", "dependencies": [],
+                "permissions": [], "tools": [{"id": plugin_id + ".run"}]
+            }), encoding="utf-8")
+        (folder / "main.py").write_text(
+            "from interfaces.plugin_interface import ToolDefinition\\n"
+            "class P:\\n"
+            " def register(self, context):\\n"
+            "  context.register_tool(ToolDefinition(id='" + plugin_id + ".run', plugin_id=context.plugin_id, description='test', handler=lambda data, ctx: {'ok': True}))\\n"
+            "def create_plugin(context): return P()\\n", encoding="utf-8")
+
+    def test_external_plugin_discovery_enable_tool_and_disable(self):
+        self._write_plugin(self.plugin_root / "dynamic")
+        self.assertEqual(self.manager.scan()[0]["status"], "disabled")
+        self.manager.enable("test.dynamic")
+        self.assertIn("test.dynamic.run", {x["id"] for x in self.registry.list_tools()})
+        self.manager.disable("test.dynamic")
+        self.assertNotIn("test.dynamic.run", {x["id"] for x in self.registry.list_tools()})
+
+    def test_zip_install_and_rescan(self):
+        archive = self.root / "plugin.zip"
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("zipplug/plugin.json", __import__("json").dumps({
+                "id":"test.zipped","name":"Zipped","description":"zip","version":"1.0.0",
+                "entrypoint":"main.py:create_plugin","permissions":[],"tools":[]}))
+            z.writestr("zipplug/main.py", "def create_plugin(context): return object()\\n")
+        installed = self.manager.install_zip(archive)
+        self.assertEqual(installed["id"], "test.zipped")
+        self.assertEqual(self.manager.scan()[0]["id"], "test.zipped")
+
+    def test_zip_traversal_is_rejected(self):
+        archive = self.root / "bad.zip"
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("../escape.txt", "no")
+        with self.assertRaises(Exception):
+            self.manager.install_zip(archive)
+
+    def test_invalid_manifest_is_reported_without_execution(self):
+        folder = self.plugin_root / "broken"
+        folder.mkdir()
+        (folder / "plugin.json").write_text('{"id":"bad","version":"not-a-version"}', encoding="utf-8")
+        items = self.manager.scan()
+        self.assertEqual(items[0]["status"], "error")
+        self.assertTrue(items[0]["error"])
 
 
 class PlannerTests(unittest.TestCase):
