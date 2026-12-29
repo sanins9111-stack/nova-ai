@@ -33,7 +33,7 @@ class MCPManagerError(RuntimeError):
 def clean_schema(value: Any, root: bool = False) -> dict[str, Any]:
     allowed = {"type", "required", "properties", "items", "enum", "minimum", "maximum",
                "minLength", "maxLength", "minItems", "maxItems", "additionalProperties",
-               "pattern", "description", "title", "default"}
+               "pattern", "description", "title", "default", "x-mcp-header"}
     if not isinstance(value, dict):
         return {"type": "object"} if root else {}
     output = {k: v for k, v in value.items() if k in allowed and k not in {"properties", "items"}}
@@ -363,31 +363,39 @@ class MCPServerManager:
             connected = client.connect()
             names: dict[str, str] = {}
             registered_ids: list[str] = []
+            visible_tools: list[dict[str, Any]] = []
             for item in connected["tools"]:
                 remote = str(item["name"])
+                raw_schema = item.get("inputSchema") or item.get("input_schema") or {"type": "object"}
+                if isinstance(client, StreamableHTTPMCPClient) and client.protocol_version == "2026-07-28":
+                    valid, schema_error = client.validate_tool_schema(raw_schema)
+                    if not valid:
+                        self._log(server_id, "Excluded HTTP tool " + remote + ": " + str(schema_error))
+                        continue
                 slug = TOOL_SLUG_RE.sub("_", remote).strip("._-") or "tool"
                 suffix = hashlib.sha1(remote.encode("utf-8")).hexdigest()[:8]
                 tool_id = "mcp." + server_id + "." + slug[:48] + "." + suffix
-                schema = clean_schema(item.get("inputSchema") or item.get("input_schema"), True)
+                schema = clean_schema(raw_schema, True)
                 description = str(item.get("description") or ("MCP tool " + remote))[:4000]
                 required = tuple(perms)
-                def handler(data, _tool_context, sid=server_id, upstream=remote):
-                    return self.call_tool(sid, upstream, data)
+                def handler(data, _tool_context, sid=server_id, upstream=remote, upstream_schema=raw_schema):
+                    return self.call_tool(sid, upstream, data, input_schema=upstream_schema)
                 self.register_tool(ToolDefinition(
                     id=tool_id, plugin_id=self.context.plugin_id,
                     description="[MCP " + cfg["name"] + "] " + description,
                     handler=handler, permissions=required, input_schema=schema))
                 registered_ids.append(tool_id)
                 names[remote] = tool_id
+                visible_tools.append({
+                    "name": remote,
+                    "description": str(item.get("description") or ""),
+                    "input_schema": schema,
+                    "tool_id": tool_id,
+                })
             with self.lock:
                 self.clients[server_id] = client
                 self.tool_ids[server_id] = names
-                rec["tools"] = [
-                    {"name": str(item["name"]), "description": str(item.get("description", "")),
-                     "input_schema": clean_schema(item.get("inputSchema") or item.get("input_schema"), True),
-                     "tool_id": names.get(str(item["name"]))}
-                    for item in connected["tools"]
-                ]
+                rec["tools"] = visible_tools
                 rec.update(status="connected", error=None, server_info=connected.get("server_info") or {},
                            connected_at=time.strftime("%Y-%m-%d %H:%M:%S"))
                 cfg["approved"] = True
@@ -418,14 +426,14 @@ class MCPServerManager:
                 self._log(server_id, "Connection failed: " + str(exc))
             raise
 
-    def call_tool(self, server_id: str, remote_name: str, arguments: Mapping[str, Any]) -> Any:
+    def call_tool(self, server_id: str, remote_name: str, arguments: Mapping[str, Any], input_schema: dict[str, Any] | None = None) -> Any:
         with self.lock:
             client = self.clients.get(server_id)
             rec = self.records.get(server_id)
             if not client or not rec or rec["status"] != "connected":
                 raise MCPManagerError("MCP server disconnected. Connect it from the MCP Manager page first.")
         try:
-            return client.call_tool(remote_name, dict(arguments or {}))
+            return client.call_tool(remote_name, dict(arguments or {}), input_schema=input_schema)
         except Exception as exc:
             self._log(server_id, "Tool " + remote_name + " failed: " + str(exc))
             if isinstance(exc, (MCPTransportError, MCPTimeoutError)):
