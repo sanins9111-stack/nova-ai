@@ -346,6 +346,7 @@ class MCPServerManager:
                                                  timeout=timeout, logger=self.logger)
             connected = client.connect()
             names: dict[str, str] = {}
+            registered_ids: list[str] = []
             for item in connected["tools"]:
                 remote = str(item["name"])
                 slug = TOOL_SLUG_RE.sub("_", remote).strip("._-") or "tool"
@@ -360,6 +361,7 @@ class MCPServerManager:
                     id=tool_id, plugin_id=self.context.plugin_id,
                     description="[MCP " + cfg["name"] + "] " + description,
                     handler=handler, permissions=required, input_schema=schema))
+                registered_ids.append(tool_id)
                 names[remote] = tool_id
             with self.lock:
                 self.clients[server_id] = client
@@ -375,6 +377,13 @@ class MCPServerManager:
                 cfg["approved"] = True
                 self._save()
                 self._log(server_id, "Connected. Registered " + str(len(names)) + " tools.")
+            if isinstance(client, StdioMCPClient) and client.process is not None:
+                threading.Thread(
+                    target=self._watch_stdio_exit,
+                    args=(server_id, client),
+                    name="NOVA-MCP-watch-" + server_id,
+                    daemon=True,
+                ).start()
             return self.summary(server_id)
         except Exception as exc:
             if client:
@@ -383,6 +392,8 @@ class MCPServerManager:
                 except Exception:
                     pass
             for tool_id in self.tool_ids.pop(server_id, {}).values():
+                self.unregister_tool(tool_id)
+            for tool_id in locals().get("registered_ids", []):
                 self.unregister_tool(tool_id)
             with self.lock:
                 rec = self.records.get(server_id)
@@ -404,6 +415,21 @@ class MCPServerManager:
             if isinstance(client, StdioMCPClient) and not client.running:
                 self._mark_disconnected(server_id, "MCP child process exited.")
             raise
+
+    def _watch_stdio_exit(self, server_id: str, client: StdioMCPClient) -> None:
+        process = client.process
+        if process is None:
+            return
+        try:
+            code = process.wait()
+        except Exception:
+            return
+        with self.lock:
+            still_current = self.clients.get(server_id) is client
+            record = self.records.get(server_id)
+            active = bool(record and record.get("status") == "connected")
+        if still_current and active:
+            self._mark_disconnected(server_id, "MCP process exited (code " + str(code) + ").")
 
     def _mark_disconnected(self, server_id: str, reason: str) -> None:
         with self.lock:
