@@ -161,7 +161,7 @@ class PluginManager:
                 if len(members)>2000: raise PluginError("Too many ZIP entries")
                 roots=set(); total=0
                 for item in members:
-                    rel=PurePosixPath(item.filename.replace("\\\\","/"))
+                    rel=PurePosixPath(item.filename.replace("\\","/"))
                     if rel.is_absolute() or ".." in rel.parts or not rel.parts or ":" in rel.parts[0]:
                         raise PluginError("Unsafe ZIP path")
                     total+=item.file_size
