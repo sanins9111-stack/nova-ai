@@ -30,6 +30,7 @@ class PluginContext:
     plugin_dir: Path
     config: Mapping[str, Any]
     register_tool: Callable[[ToolDefinition], None]
+    unregister_tool: Callable[[str], None] | None = None
 
 
 class PluginInterface(Protocol):
