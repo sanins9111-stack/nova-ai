@@ -4,7 +4,7 @@ from PyInstaller.utils.hooks import collect_submodules
 
 project = Path(SPECPATH)
 datas = []
-for directory in ("configs", "plugins", "adapters", "schemas", "docs"):
+for directory in ("configs", "adapters", "schemas"):
     source = project / directory
     if source.exists():
         datas.append((str(source), directory))
