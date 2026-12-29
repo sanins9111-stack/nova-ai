@@ -17,6 +17,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 from main import build_runtime
 from core.conversation_store import ConversationStore
@@ -478,8 +479,8 @@ async def mcp_connect_server(server_id: str, request: Request):
         payload = await request.json()
         if not isinstance(payload, dict) or payload.get("confirmed") is not True:
             raise HTTPException(400, "Explicit user confirmation is required.")
-        return {"server": manager.connect_server(server_id, confirmed=True),
-                "tools": runtime["registry"].describe_tools()}
+        connected = await run_in_threadpool(manager.connect_server, server_id, True)
+        return {"server": connected, "tools": runtime["registry"].describe_tools()}
     except HTTPException:
         raise
     except Exception as exc:
@@ -503,7 +504,7 @@ async def mcp_restart_server(server_id: str, request: Request):
         payload = await request.json()
         if not isinstance(payload, dict) or payload.get("confirmed") is not True:
             raise HTTPException(400, "Explicit user confirmation is required.")
-        result = manager.restart_server(server_id, confirmed=True)
+        result = await run_in_threadpool(manager.restart_server, server_id, True)
         return {"server": result, "tools": runtime["registry"].describe_tools()}
     except HTTPException:
         raise
@@ -601,7 +602,7 @@ async def mcp_install_server_dependencies(server_id: str, request: Request):
         payload = await request.json()
         if not isinstance(payload, dict) or payload.get("confirmed") is not True:
             raise HTTPException(400, "Explicit approval for dependency installation is required.")
-        return manager.install_python_dependencies(server_id, confirmed=True)
+        return await run_in_threadpool(manager.install_python_dependencies, server_id, True)
     except HTTPException:
         raise
     except Exception as exc:
@@ -716,6 +717,13 @@ def shutdown_runtime():
     for cancel in requests:
         cancel.set()
     runtime["tasks"].shutdown()
+    for plugin_id, instance in list(runtime["plugin_manager"].instances.items()):
+        stop = getattr(instance, "shutdown", None)
+        if callable(stop):
+            try:
+                stop()
+            except Exception:
+                logging.getLogger("nova.api").exception("Plugin shutdown failed: %s", plugin_id)
     runtime["models"].shutdown()
     logging.getLogger("nova.api").info("Tauri host requested orderly NOVA shutdown.")
     return {"ok": True}
@@ -754,4 +762,11 @@ def memory_overview():
 @app.on_event("shutdown")
 def shutdown():
     runtime["tasks"].shutdown()
+    for plugin_id, instance in list(runtime["plugin_manager"].instances.items()):
+        stop = getattr(instance, "shutdown", None)
+        if callable(stop):
+            try:
+                stop()
+            except Exception:
+                logging.getLogger("nova.api").exception("Plugin shutdown failed: %s", plugin_id)
     runtime["models"].shutdown()
