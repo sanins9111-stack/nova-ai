@@ -112,6 +112,12 @@ class PluginManager:
             instance=factory(ctx); register=getattr(instance,"register",None)
             if not callable(register): raise PluginError("Plugin must implement register(context)")
             register(ctx)
+            declared_ids = {str(tool.get("id")) for tool in m["tools"] if isinstance(tool, dict) and tool.get("id")}
+            if declared_ids:
+                actual_ids = {tool["id"] for tool in self.registry.describe_tools()
+                              if tool.get("plugin_id") == pid}
+                if actual_ids != declared_ids:
+                    raise PluginError(f"Manifest tools do not match registered tools: declared={sorted(declared_ids)}, actual={sorted(actual_ids)}")
         except Exception:
             self.registry.unregister_plugin(pid); sys.modules.pop(module_name,None); raise
         self.modules[pid]=module_name; self.enabled[pid]=True
