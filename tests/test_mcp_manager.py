@@ -347,7 +347,8 @@ class StreamableHTTPMCPClientTests(unittest.TestCase):
                 "method": self.headers.get("Mcp-Method"),
                 "name": self.headers.get("Mcp-Name"),
                 "protocol": self.headers.get("MCP-Protocol-Version"),
-                "metadata": (message.get("params") or {}).get("_meta", {}),\n                "param_greeting": self.headers.get("Mcp-Param-Greeting"),
+                "metadata": (message.get("params") or {}).get("_meta", {}),
+                "param_greeting": self.headers.get("Mcp-Param-Greeting"),
             })
             if method == "server/discover":
                 result = {"supportedVersions": ["2026-07-28"],
@@ -363,7 +364,9 @@ class StreamableHTTPMCPClientTests(unittest.TestCase):
                 result = {}
             else:
                 result = {}
-            if method in {"server/discover", "tools/list", "tools/call"}:\n                result["resultType"] = "complete"\n            response = {"jsonrpc": "2.0", "id": request_id, "result": result}
+            if method in {"server/discover", "tools/list", "tools/call"}:
+                result["resultType"] = "complete"
+            response = {"jsonrpc": "2.0", "id": request_id, "result": result}
             payload = json.dumps(response).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
