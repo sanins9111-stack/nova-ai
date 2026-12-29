@@ -75,6 +75,7 @@ export default function App() {
 
   async function changePlugin(id: string, action: "enable" | "disable" | "delete") {
     if (action === "delete" && !window.confirm("این افزونه و فایل‌های آن حذف شود؟")) return;
+    if (action === "enable" && !window.confirm("هشدار امنیتی: کد Python افزونه با دسترسی حساب ویندوز شما و خارج از sandbox اجرا می‌شود. فقط اگر به منبع افزونه اعتماد دارید، فعال کنید. ادامه؟")) return;
     setPluginBusy(true);
     try {
       const response = action === "delete"
