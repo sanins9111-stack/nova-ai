@@ -2,5 +2,24 @@
   "identifier": "default",
   "description": "NOVA main desktop window permissions",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": [
+    "core:default",
+    {
+      "identifier": "shell:allow-spawn",
+      "allow": [
+        {
+          "name": "binaries/nova-backend",
+          "sidecar": true,
+          "args": [
+            "--host",
+            "127.0.0.1",
+            "--port",
+            {
+              "validator": "[0-9]{1,5}"
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }
