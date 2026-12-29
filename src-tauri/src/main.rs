@@ -141,7 +141,7 @@ fn start_backend<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<Backend
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 fn main() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .setup(|app| {
             let state = start_backend(&app.handle())?;
@@ -149,20 +149,22 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![get_backend_config])
-        .on_event(|app, event| {
-            if let RunEvent::Exit = event {
-                if let Some(state) = app.try_state::<BackendState>() {
-                    // Ask Python to cancel active requests and unload Ollama models first.
-                    // The process group is still killed below if graceful shutdown times out.
-                    request_backend_shutdown(state.port, &state.config.token);
-                    if let Ok(mut child) = state.child.lock() {
-                        if let Some(process) = child.take() {
-                            let _ = process.kill();
-                        }
+        .build(tauri::generate_context!())
+        .expect("error while building NOVA desktop application");
+
+    // Tauri 2 exposes the global event-loop callback on App::run, not Builder.
+    // Keep shutdown ordered: ask Python to cancel requests/unload Ollama, then
+    // terminate the sidecar process as a final safeguard.
+    app.run(|app_handle, event| {
+        if let RunEvent::Exit = event {
+            if let Some(state) = app_handle.try_state::<BackendState>() {
+                request_backend_shutdown(state.port, &state.config.token);
+                if let Ok(mut child) = state.child.lock() {
+                    if let Some(process) = child.take() {
+                        let _ = process.kill();
                     }
                 }
             }
-        })
-        .run(tauri::generate_context!())
-        .expect("error while running NOVA desktop application");
+        }
+    });
 }
