@@ -74,6 +74,11 @@ class PermissionDecision(BaseModel):
     approved: bool
 
 
+class PluginCapabilityPatch(BaseModel):
+    allowed: bool
+    require_confirmation: bool = True
+
+
 class ModelRolesPatch(BaseModel):
     planner: str | None = Field(default=None, min_length=1, max_length=128)
     executor: str | None = Field(default=None, min_length=1, max_length=128)
@@ -121,6 +126,16 @@ def _save_local_settings() -> None:
 
 
 _load_local_settings()
+
+PLUGIN_PERMISSIONS_FILE = DATA_DIR / "plugin_permissions.local.json"
+try:
+    if PLUGIN_PERMISSIONS_FILE.is_file():
+        saved_permissions = json.loads(PLUGIN_PERMISSIONS_FILE.read_text(encoding="utf-8"))
+        if isinstance(saved_permissions, dict):
+            runtime["permissions"].policy.update(saved_permissions)
+except (OSError, ValueError, TypeError):
+    logging.getLogger("nova.api").exception("Could not load local plugin permission overrides.")
+
 
 
 @app.middleware("http")
@@ -457,6 +472,29 @@ async def install_plugin(request: Request):
         raise HTTPException(400, str(exc)) from exc
     finally:
         temp_file.unlink(missing_ok=True)
+
+
+@app.get("/api/plugins/permissions")
+def plugin_permissions():
+    return {"capabilities": runtime["permissions"].policy}
+
+
+@app.patch("/api/plugins/permissions/{capability}")
+def patch_plugin_permission(capability: str, body: PluginCapabilityPatch):
+    allowed_names = {"filesystem.read", "filesystem.write", "network.access",
+                     "process.execute", "user_data.access", "nova.tools", "system.info"}
+    if capability not in allowed_names:
+        raise HTTPException(404, "Unknown plugin capability")
+    # Keep confirmations mandatory for capabilities that can expose or alter user resources.
+    must_confirm = capability != "system.info" or body.allowed
+    rule = {"allowed": body.allowed, "require_confirmation": bool(body.require_confirmation or must_confirm),
+            "reason": f"User-managed NOVA plugin capability: {capability}"}
+    runtime["permissions"].policy[capability] = rule
+    PLUGIN_PERMISSIONS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    temporary = PLUGIN_PERMISSIONS_FILE.with_suffix(".tmp")
+    temporary.write_text(json.dumps(runtime["permissions"].policy, indent=2), encoding="utf-8")
+    temporary.replace(PLUGIN_PERMISSIONS_FILE)
+    return {"capability": capability, "rule": rule}
 
 
 @app.post("/api/plugins/open-folder")
