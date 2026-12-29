@@ -415,6 +415,14 @@ class MCPServerManager:
                 ).start()
             return self.summary(server_id)
         except Exception as exc:
+            if isinstance(client, StdioMCPClient) and client.process is not None:
+                process = client.process
+                self._log(
+                    server_id,
+                    "STDIO process diagnostic: pid=" + str(process.pid)
+                    + " returncode=" + str(process.poll())
+                    + " running=" + str(client.running),
+                )
             if client:
                 try:
                     client.close()
