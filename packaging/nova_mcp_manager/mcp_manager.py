@@ -416,7 +416,9 @@ class MCPServerManager:
             return client.call_tool(remote_name, dict(arguments or {}))
         except Exception as exc:
             self._log(server_id, "Tool " + remote_name + " failed: " + str(exc))
-            if isinstance(client, StdioMCPClient) and not client.running:
+            if isinstance(exc, (MCPTransportError, MCPTimeoutError)):
+                self._mark_disconnected(server_id, "MCP transport failed: " + str(exc))
+            elif isinstance(client, StdioMCPClient) and not client.running:
                 self._mark_disconnected(server_id, "MCP child process exited.")
             raise
 
@@ -479,6 +481,8 @@ class MCPServerManager:
         try:
             return {"ok": True, "status": "connected", "result": client.ping()}
         except Exception as exc:
+            if isinstance(exc, (MCPTransportError, MCPTimeoutError)):
+                self._mark_disconnected(server_id, "MCP health check failed: " + str(exc))
             return {"ok": False, "status": "error", "message": str(exc)}
 
     def set_autostart(self, server_id: str, enabled: bool) -> dict[str, Any]:
