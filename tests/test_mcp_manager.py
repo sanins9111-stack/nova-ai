@@ -166,6 +166,41 @@ class MCPServerManagerTests(unittest.TestCase):
         self.manager.delete_server("local-tools")
         self.assertEqual(self.manager.list_servers(), [])
 
+    def test_coder_selects_and_executes_a_registered_mcp_tool(self):
+        self.add_stdio()
+        server = self.manager.connect_server("local-tools", confirmed=True)
+        tool_id = server["tools"][0]["tool_id"]
+
+        class FakeModelManager:
+            logger = logging.getLogger("test.coder")
+            def chat(self, role, messages, response_format=None):
+                return json.dumps({
+                    "route": "tool",
+                    "tool_name": tool_id,
+                    "tool_input": {"a": 8, "b": 9},
+                })
+
+        coder = Executor(FakeModelManager())
+        selected = coder.select_tool(
+            "Use the available MCP calculator to multiply 8 by 9.",
+            self.registry.describe_tools(),
+        )
+        self.assertEqual(selected, {"tool_name": tool_id, "tool_input": {"a": 8, "b": 9}})
+        result = self.registry.execute(selected["tool_name"], selected["tool_input"])
+        self.assertEqual(result["content"][0]["text"], "72")
+
+    def test_http_rejects_plain_http_remote_and_url_credentials(self):
+        with self.assertRaises(MCPManagerError):
+            self.manager.add_server({
+                "id": "remote-http", "transport": "streamable-http",
+                "url": "http://example.invalid/mcp",
+            })
+        with self.assertRaises(MCPManagerError):
+            self.manager.add_server({
+                "id": "url-secret", "transport": "streamable-http",
+                "url": "https://user:password@example.invalid/mcp",
+            })
+
     def test_connection_requires_explicit_confirmation(self):
         self.add_stdio()
         with self.assertRaises(MCPManagerError):
@@ -198,7 +233,7 @@ class MCPServerManagerTests(unittest.TestCase):
 
     def test_timeout_marks_error_and_does_not_leave_registered_tools(self):
         self.add_stdio(timeout=0.25, slow=True)
-        with self.assertRaises((MCPTimeoutError, Exception)):
+        with self.assertRaises(MCPTimeoutError):
             self.manager.connect_server("local-tools", confirmed=True)
         self.assertEqual(self.manager.summary("local-tools")["status"], "error")
         self.assertEqual(self.registry.list_tools(), [])
@@ -255,14 +290,23 @@ class MCPServerManagerTests(unittest.TestCase):
 
 class StreamableHTTPMCPClientTests(unittest.TestCase):
     class Handler(BaseHTTPRequestHandler):
+        observed_headers = []
+
         def do_POST(self):
             length = int(self.headers.get("Content-Length", "0"))
             message = json.loads(self.rfile.read(length).decode("utf-8"))
             method = message.get("method")
             request_id = message.get("id")
+            type(self).observed_headers.append({
+                "method": self.headers.get("Mcp-Method"),
+                "name": self.headers.get("Mcp-Name"),
+                "protocol": self.headers.get("MCP-Protocol-Version"),
+                "metadata": (message.get("params") or {}).get("_meta", {}),
+            })
             if method == "server/discover":
                 result = {"supportedVersions": ["2026-07-28"],
-                          "serverInfo": {"name": "HTTP Test MCP", "version": "1.0"}}
+                          "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "HTTP Test MCP", "version": "1.0"}},
+                          "ttlMs": 60000, "cacheScope": "private"}
             elif method == "tools/list":
                 result = {"tools": [{"name": "echo", "description": "Return input text.",
                                     "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}}]}
@@ -299,6 +343,13 @@ class StreamableHTTPMCPClientTests(unittest.TestCase):
             self.assertEqual([x["name"] for x in result["tools"]], ["echo"])
             self.assertEqual(client.call_tool("echo", {"text": "سلام"})["content"][0]["text"], "سلام")
             self.assertEqual(client.ping(), {})
+            observed = self.Handler.observed_headers
+            self.assertTrue(all(item["protocol"] == "2026-07-28" for item in observed))
+            self.assertTrue(all(item["method"] for item in observed))
+            tool_call = next(item for item in observed if item["method"] == "tools/call")
+            self.assertEqual(tool_call["name"], "echo")
+            self.assertEqual(tool_call["metadata"]["io.modelcontextprotocol/protocolVersion"], "2026-07-28")
+            self.assertEqual(tool_call["metadata"]["io.modelcontextprotocol/clientInfo"]["name"], "NOVA MCP Manager")
         finally:
             client.close()
             server.shutdown()
