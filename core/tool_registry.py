@@ -111,6 +111,7 @@ class ToolRegistry:
         return [
             {
                 "id": tool.id,
+                "plugin_id": tool.plugin_id,
                 "description": tool.description,
                 "input_schema": tool.input_schema,
                 "output_schema": tool.output_schema,
