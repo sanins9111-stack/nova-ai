@@ -125,7 +125,9 @@ class PluginManager:
             cfg=folder/"config.yaml"; config=yaml.safe_load(cfg.read_text(encoding="utf-8")) if cfg.is_file() else {}
             ctx=PluginContext(plugin_id=pid,logger=self.log,plugin_dir=folder,config=config or {},
                 register_tool=lambda d:self.registry.register(d,declared_permissions=set(m["permissions"])),
-                unregister_tool=self.registry.unregister_tool)
+                unregister_tool=self.registry.unregister_tool,
+                authorize=self.registry.permission_manager.authorize,
+                permission_policy=self.registry.permission_manager.policy)
             instance=factory(ctx); register=getattr(instance,"register",None)
             if not callable(register): raise PluginError("Plugin must implement register(context)")
             register(ctx)
