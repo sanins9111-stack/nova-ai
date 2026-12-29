@@ -120,6 +120,20 @@ class ModelResourceGuardTests(unittest.TestCase):
             self.assertEqual(list(manager.chat_stream("planner", [{"role": "user", "content": "hi"}])), ["token"])
         guard.assert_not_called()
 
+    def test_free_pagefile_allows_ollama_to_attempt_cpu_offload(self):
+        import psutil
+        client = Mock()
+        client.get_model_size.return_value = 12 * 1024**3
+        client.chat.return_value = "answer"
+        manager = ModelManager(client, {"planner": "large-model"})
+        memory = Mock(available=512 * 1024**2)
+        swap = Mock(free=24 * 1024**3)
+        with unittest.mock.patch.object(psutil, "virtual_memory", return_value=memory), \\
+             unittest.mock.patch.object(psutil, "swap_memory", return_value=swap), \\
+             unittest.mock.patch("core.model_manager.subprocess.run", side_effect=FileNotFoundError):
+            self.assertEqual(manager.chat("planner", [{"role":"user","content":"hello"}]), "answer")
+        client.chat.assert_called_once()
+
     def test_model_that_exceeds_available_memory_is_not_sent_to_ollama(self):
         import psutil
         client = Mock()
