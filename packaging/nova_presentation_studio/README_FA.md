@@ -13,7 +13,7 @@
 مسیر نصب خارجی در ویندوز:
 `%LOCALAPPDATA%\NOVA_AI\plugins\nova.presentation.studio\`
 
-هیچ تغییری در EXE اصلی NOVA لازم نیست. Runtime و وابستگی‌های موتور داخل خود ZIP افزونه هستند و به Python هسته نصب نمی‌شوند.
+هیچ تغییری در EXE اصلی NOVA لازم نیست. Runtime مبتنی بر Python 3.14.11 و وابستگی‌های موتور داخل خود ZIP افزونه هستند و به Python هسته نصب نمی‌شوند.
 
 ## استفاده
 
