@@ -42,7 +42,8 @@ def _text(result: Any) -> str:
         if isinstance(payload, dict) and payload.get("error"):
             raise RuntimeError(str(payload["error"]))
     except json.JSONDecodeError:
-        pass
+        if value.strip().lower().startswith(("error:", "failed:")):
+            raise RuntimeError(value)
     return value
 
 
