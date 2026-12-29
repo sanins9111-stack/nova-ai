@@ -182,11 +182,7 @@ def main() -> int:
                 "transport": "stdio",
                 "runtime": "python",
                 "command": "python",
-                "args": [
-                    "-c",
-                    "import importlib; getattr(importlib.import_module('chuk_mcp_pptx.server'), 'main')()",
-                    "stdio",
-                ],
+                "args": ["-m", "chuk_mcp_pptx.server", "stdio"],
                 "cwd": str(source_target),
                 "source_dir": str(source_target),
                 "env": {
@@ -194,17 +190,27 @@ def main() -> int:
                     "CHUK_ARTIFACTS_PATH": str(output_dir / "artifacts"),
                     "MCP_LOG_LEVEL": "WARNING",
                     "PYTHONUTF8": "1",
+                    "MCP_STDIO": "1",
                 },
                 "permissions": ["filesystem.read", "filesystem.write"],
                 "timeout_seconds": 120,
                 "autostart": False,
             }
             manager.add_server(engine_cfg)
+            print("QA: installing Chuk dependencies in the private per-server Python runtime", flush=True)
             dependency_report = manager.install_python_dependencies("chuk-pptx", confirmed=True)
+            print("QA: private Chuk dependencies installed", flush=True)
             report["engine"]["private_runtime"] = dependency_report["runtime_path"]
             report["checks"]["chuk_dependencies_installed_in_per_server_runtime"] = True
 
-            engine_server = manager.connect_server("chuk-pptx", confirmed=True)
+            print("QA: connecting to Chuk PowerPoint via python -m chuk_mcp_pptx.server stdio", flush=True)
+            try:
+                engine_server = manager.connect_server("chuk-pptx", confirmed=True)
+            except Exception:
+                report["engine"]["connection_logs"] = manager.get_logs("chuk-pptx")[-100:]
+                report["engine"]["connection_status"] = manager.summary("chuk-pptx")
+                raise
+            print("QA: Chuk MCP connected", flush=True)
             engine_tools = {item["name"]: item["tool_id"] for item in engine_server["tools"]}
             report["engine"]["server_info"] = engine_server["server_info"]
             report["engine"]["tool_count"] = engine_server["tool_count"]
@@ -222,6 +228,7 @@ def main() -> int:
                 return text_result(registry.execute(tool_id, values))
 
             deck_name = "NOVA Solar System FA"
+            print("QA: calling pptx_create", flush=True)
             create_message = call("pptx_create", {"name": deck_name, "theme": "dark-violet"})
             if "error" in create_message.lower() and "presentation" in create_message.lower():
                 raise RuntimeError("pptx_create failed: " + create_message)
@@ -243,6 +250,7 @@ def main() -> int:
                 ("کاوش آینده", ["ماموریت‌های رباتیک داده‌های علمی تازه فراهم می‌کنند", "تلسکوپ‌ها جوّ سیاره‌های دور را بررسی می‌کنند", "پرسش‌های تازه، مسیر اکتشاف بعدی را می‌سازند"]),
             ]
             for index, (title, bullets) in enumerate(slides):
+                print("QA: adding Persian slide " + str(index + 1) + "/10", flush=True)
                 layout = 0 if index == 0 else content_layout
                 args_slide = {"layout_index": layout, "title": title, "presentation": deck_name}
                 if index == 0:
@@ -253,6 +261,7 @@ def main() -> int:
                 if "error" in response.lower() and "slide" in response.lower():
                     raise RuntimeError("Could not add slide " + str(index + 1) + ": " + response)
             deck_path = output_dir / "solar_system_fa.pptx"
+            print("QA: saving generated PowerPoint", flush=True)
             save_message = call("pptx_save", {"path": str(deck_path), "presentation": deck_name})
             if not deck_path.is_file() or deck_path.stat().st_size < 5000:
                 raise RuntimeError("Upstream pptx_save did not create an actual PPTX file: " + save_message)
@@ -316,6 +325,14 @@ def main() -> int:
     except Exception as exc:
         report["error"] = str(exc)
         report["traceback"] = traceback.format_exc()
+        active_manager = locals().get("manager")
+        if active_manager is not None:
+            for server_id in ("echo-smoke", "chuk-pptx"):
+                try:
+                    report.setdefault("server_logs", {})[server_id] = active_manager.get_logs(server_id)[-100:]
+                    report.setdefault("server_status", {})[server_id] = active_manager.summary(server_id)
+                except Exception:
+                    pass
         report["passed"] = False
     finally:
         if plugin_manager is not None:
