@@ -13,6 +13,7 @@ hiddenimports = (
     collect_submodules("uvicorn")
     + collect_submodules("fastapi")
     + collect_submodules("starlette")
+    + collect_submodules("sdk")
     + ["yaml", "api", "main"]
 )
 
