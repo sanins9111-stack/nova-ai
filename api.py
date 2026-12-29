@@ -733,13 +733,7 @@ def shutdown_runtime():
     for cancel in requests:
         cancel.set()
     runtime["tasks"].shutdown()
-    for plugin_id, instance in list(runtime["plugin_manager"].instances.items()):
-        stop = getattr(instance, "shutdown", None)
-        if callable(stop):
-            try:
-                stop()
-            except Exception:
-                logging.getLogger("nova.api").exception("Plugin shutdown failed: %s", plugin_id)
+    runtime["plugin_manager"].shutdown()
     runtime["models"].shutdown()
     logging.getLogger("nova.api").info("Tauri host requested orderly NOVA shutdown.")
     return {"ok": True}
@@ -778,11 +772,5 @@ def memory_overview():
 @app.on_event("shutdown")
 def shutdown():
     runtime["tasks"].shutdown()
-    for plugin_id, instance in list(runtime["plugin_manager"].instances.items()):
-        stop = getattr(instance, "shutdown", None)
-        if callable(stop):
-            try:
-                stop()
-            except Exception:
-                logging.getLogger("nova.api").exception("Plugin shutdown failed: %s", plugin_id)
+    runtime["plugin_manager"].shutdown()
     runtime["models"].shutdown()
