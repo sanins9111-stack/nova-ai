@@ -413,6 +413,201 @@ def stop_chat(request_id: str):
     return {"stopped": True}
 
 
+
+def _mcp_server_manager():
+    plugin = runtime["plugin_manager"].instances.get("nova.mcp.manager")
+    manager = getattr(plugin, "manager", None) if plugin else None
+    if manager is None:
+        raise HTTPException(503, "Enable the NOVA MCP Manager plugin first.")
+    return manager
+
+
+@app.get("/api/mcp/runtime")
+def mcp_runtime():
+    manager = _mcp_server_manager()
+    python_runtime = getattr(manager, "base_python", None)
+    return {
+        "plugin_enabled": True,
+        "data_dir": str(manager.data_dir),
+        "sources_dir": str(manager.sources_dir),
+        "private_python_runtime": str(python_runtime) if python_runtime else None,
+        "python_runtime_available": bool(python_runtime and python_runtime.is_file()),
+        "node_available": shutil.which("node") is not None,
+        "server_count": len(manager.records),
+    }
+
+
+@app.get("/api/mcp/servers")
+def mcp_servers():
+    manager = _mcp_server_manager()
+    return {"servers": manager.list_servers(), "tools": runtime["registry"].describe_tools()}
+
+
+@app.get("/api/mcp/tools")
+def mcp_tools():
+    manager = _mcp_server_manager()
+    return {"tools": manager.list_tools(), "registry": runtime["registry"].describe_tools()}
+
+
+@app.post("/api/mcp/servers")
+async def mcp_add_server(request: Request):
+    manager = _mcp_server_manager()
+    try:
+        payload = await request.json()
+        item = manager.add_server(payload)
+        return {"server": item, "servers": manager.list_servers()}
+    except Exception as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.put("/api/mcp/servers/import-config")
+async def mcp_import_config(request: Request):
+    manager = _mcp_server_manager()
+    try:
+        payload = await request.json()
+        added = manager.import_json_config(payload)
+        return {"added": added, "servers": manager.list_servers()}
+    except Exception as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/api/mcp/servers/{server_id}/connect")
+async def mcp_connect_server(server_id: str, request: Request):
+    manager = _mcp_server_manager()
+    try:
+        payload = await request.json()
+        if not isinstance(payload, dict) or payload.get("confirmed") is not True:
+            raise HTTPException(400, "Explicit user confirmation is required.")
+        return {"server": manager.connect_server(server_id, confirmed=True),
+                "tools": runtime["registry"].describe_tools()}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/api/mcp/servers/{server_id}/disconnect")
+def mcp_disconnect_server(server_id: str):
+    try:
+        manager = _mcp_server_manager()
+        result = manager.disconnect_server(server_id)
+        return {"server": result, "tools": runtime["registry"].describe_tools()}
+    except Exception as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/api/mcp/servers/{server_id}/restart")
+async def mcp_restart_server(server_id: str, request: Request):
+    manager = _mcp_server_manager()
+    try:
+        payload = await request.json()
+        if not isinstance(payload, dict) or payload.get("confirmed") is not True:
+            raise HTTPException(400, "Explicit user confirmation is required.")
+        result = manager.restart_server(server_id, confirmed=True)
+        return {"server": result, "tools": runtime["registry"].describe_tools()}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/api/mcp/servers/{server_id}/test")
+def mcp_test_server(server_id: str):
+    try:
+        return _mcp_server_manager().test_server(server_id)
+    except Exception as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.patch("/api/mcp/servers/{server_id}/autostart")
+async def mcp_set_autostart(server_id: str, request: Request):
+    try:
+        payload = await request.json()
+        if not isinstance(payload, dict) or not isinstance(payload.get("enabled"), bool):
+            raise HTTPException(400, "enabled must be a boolean.")
+        result = _mcp_server_manager().set_autostart(server_id, payload["enabled"])
+        return {"server": result}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.delete("/api/mcp/servers/{server_id}")
+def mcp_delete_server(server_id: str):
+    try:
+        result = _mcp_server_manager().delete_server(server_id)
+        return {"result": result, "servers": _mcp_server_manager().list_servers(),
+                "tools": runtime["registry"].describe_tools()}
+    except Exception as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.get("/api/mcp/servers/{server_id}/logs")
+def mcp_server_logs(server_id: str):
+    try:
+        return {"server_id": server_id, "lines": _mcp_server_manager().get_logs(server_id)}
+    except Exception as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.get("/api/mcp/servers/{server_id}/tools")
+def mcp_server_tools(server_id: str):
+    try:
+        return {"server_id": server_id, "tools": _mcp_server_manager().list_tools(server_id)}
+    except Exception as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.put("/api/mcp/projects/import-zip")
+async def mcp_import_project_zip(request: Request):
+    payload = await request.body()
+    if not payload or len(payload) > 100 * 1024 * 1024:
+        raise HTTPException(413, "MCP project ZIP must be between 1 byte and 100 MB.")
+    if not payload.startswith(b"PK"):
+        raise HTTPException(400, "Upload must be a ZIP archive.")
+    manager = _mcp_server_manager()
+    temp_root = DATA_DIR / "mcp_uploads"
+    temp_root.mkdir(parents=True, exist_ok=True)
+    temp_file = temp_root / (str(uuid.uuid4()) + ".zip")
+    try:
+        temp_file.write_bytes(payload)
+        # Import is extraction and inspection only. It never starts the program or installs dependencies.
+        return manager.import_zip(temp_file)
+    except Exception as exc:
+        raise HTTPException(400, str(exc)) from exc
+    finally:
+        temp_file.unlink(missing_ok=True)
+
+
+@app.post("/api/mcp/projects/{source_id}/configure")
+async def mcp_configure_imported_project(source_id: str, request: Request):
+    try:
+        payload = await request.json()
+        if not isinstance(payload, dict) or not isinstance(payload.get("config"), dict):
+            raise HTTPException(400, "Request must contain a server config object.")
+        result = _mcp_server_manager().configure_imported_source(source_id, payload["config"])
+        return {"server": result, "servers": _mcp_server_manager().list_servers()}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/api/mcp/servers/{server_id}/install-dependencies")
+async def mcp_install_server_dependencies(server_id: str, request: Request):
+    manager = _mcp_server_manager()
+    try:
+        payload = await request.json()
+        if not isinstance(payload, dict) or payload.get("confirmed") is not True:
+            raise HTTPException(400, "Explicit approval for dependency installation is required.")
+        return manager.install_python_dependencies(server_id, confirmed=True)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
 @app.get("/api/plugins")
 def plugins():
     manager = runtime["plugin_manager"]
