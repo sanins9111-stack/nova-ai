@@ -22,7 +22,7 @@ from typing import Any
 
 
 CURRENT_PROTOCOL = "2026-07-28"
-LEGACY_PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26")
+LEGACY_PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 
 
 class MCPProtocolError(RuntimeError):
@@ -132,7 +132,8 @@ class MCPClient(ABC):
                     discovered_legacy = candidates[0] if candidates else None
                 else:
                     self.protocol_version = CURRENT_PROTOCOL
-                    self.server_info = result.get("serverInfo") or result.get("server_info") or {}
+                    meta = result.get("_meta") if isinstance(result.get("_meta"), dict) else {}
+                    self.server_info = meta.get("io.modelcontextprotocol/serverInfo") or result.get("serverInfo") or result.get("server_info") or {}
                     modern = True
             except Exception as exc:
                 self.log.info("MCP server uses legacy handshake or does not implement server/discover: %s", exc)
