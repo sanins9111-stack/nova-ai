@@ -1,4 +1,5 @@
 from __future__ import annotations
+import os
 import tempfile
 import zipfile
 import unittest
@@ -128,9 +129,11 @@ class ModelResourceGuardTests(unittest.TestCase):
         manager = ModelManager(client, {"planner": "large-model"})
         memory = Mock(available=512 * 1024**2)
         swap = Mock(free=24 * 1024**3)
-        with unittest.mock.patch.object(psutil, "virtual_memory", return_value=memory), \\
-             unittest.mock.patch.object(psutil, "swap_memory", return_value=swap), \\
-             unittest.mock.patch("core.model_manager.subprocess.run", side_effect=FileNotFoundError):
+        with (
+            unittest.mock.patch.object(psutil, "virtual_memory", return_value=memory),
+            unittest.mock.patch.object(psutil, "swap_memory", return_value=swap),
+            unittest.mock.patch("core.model_manager.subprocess.run", side_effect=FileNotFoundError),
+        ):
             self.assertEqual(manager.chat("planner", [{"role":"user","content":"hello"}]), "answer")
         client.chat.assert_called_once()
 
@@ -140,9 +143,11 @@ class ModelResourceGuardTests(unittest.TestCase):
         client.get_model_size.return_value = 12 * 1024**3
         manager = ModelManager(client, {"planner": "large-model"})
         memory = Mock(available=512 * 1024**2)
-        with unittest.mock.patch.object(psutil, "virtual_memory", return_value=memory), \\
-             unittest.mock.patch.object(psutil, "swap_memory", return_value=Mock(free=0)), \\
-             unittest.mock.patch("core.model_manager.subprocess.run", side_effect=FileNotFoundError):
+        with (
+            unittest.mock.patch.object(psutil, "virtual_memory", return_value=memory),
+            unittest.mock.patch.object(psutil, "swap_memory", return_value=swap),
+            unittest.mock.patch("core.model_manager.subprocess.run", side_effect=FileNotFoundError),
+        ):
             with self.assertRaises(ModelError):
                 manager.chat("planner", [{"role": "user", "content": "hello"}])
         client.chat.assert_not_called()
@@ -169,6 +174,8 @@ class DynamicPluginLifecycleTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
+        self.previous_local_app_data = os.environ.get("LOCALAPPDATA")
+        os.environ["LOCALAPPDATA"] = str(self.root / "localappdata")
         self.plugin_root = self.root / "plugins"
         self.plugin_root.mkdir()
         self.registry = ToolRegistry(PermissionManager({"capabilities": {}}))
@@ -178,6 +185,15 @@ class DynamicPluginLifecycleTests(unittest.TestCase):
         )
 
     def tearDown(self):
+        for plugin_id in list(self.manager.modules):
+            try:
+                self.manager.disable(plugin_id)
+            except Exception:
+                pass
+        if self.previous_local_app_data is None:
+            os.environ.pop("LOCALAPPDATA", None)
+        else:
+            os.environ["LOCALAPPDATA"] = self.previous_local_app_data
         self.temp.cleanup()
 
     def _write_plugin(self, folder: Path, plugin_id="test.dynamic"):
@@ -190,11 +206,11 @@ class DynamicPluginLifecycleTests(unittest.TestCase):
                 "permissions": [], "tools": [{"id": plugin_id + ".run"}]
             }), encoding="utf-8")
         (folder / "main.py").write_text(
-            "from interfaces.plugin_interface import ToolDefinition\\n"
-            "class P:\\n"
-            " def register(self, context):\\n"
-            "  context.register_tool(ToolDefinition(id='" + plugin_id + ".run', plugin_id=context.plugin_id, description='test', handler=lambda data, ctx: {'ok': True}))\\n"
-            "def create_plugin(context): return P()\\n", encoding="utf-8")
+            "from interfaces.plugin_interface import ToolDefinition\n"
+            "class P:\n"
+            " def register(self, context):\n"
+            "  context.register_tool(ToolDefinition(id='" + plugin_id + ".run', plugin_id=context.plugin_id, description='test', handler=lambda data, ctx: {'ok': True}))\n"
+            "def create_plugin(context): return P()\n", encoding="utf-8")
 
     def test_external_plugin_discovery_enable_tool_and_disable(self):
         self._write_plugin(self.plugin_root / "dynamic")
@@ -211,7 +227,7 @@ class DynamicPluginLifecycleTests(unittest.TestCase):
             z.writestr("zipplug/plugin.json", __import__("json").dumps({
                 "id":"test.zipped","name":"Zipped","description":"zip","version":"1.0.0",
                 "entrypoint":"main.py:create_plugin","permissions":[],"tools":[]}))
-            z.writestr("zipplug/main.py", "def create_plugin(context): return object()\\n")
+            z.writestr("zipplug/main.py", "def create_plugin(context): return object()\n")
         installed = self.manager.install_zip(archive)
         self.assertEqual(installed["id"], "test.zipped")
         self.assertEqual(self.manager.scan()[0]["id"], "test.zipped")
