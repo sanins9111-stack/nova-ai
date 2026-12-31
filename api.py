@@ -431,12 +431,22 @@ def stop_chat(request_id: str):
 
 @app.get("/api/bridge/status")
 def bridge_status():
+    models = []
+    model_error = None
+    if runtime["config"].settings.get("bridge_show_models", True):
+        try:
+            models = runtime["client"].list_models()
+        except Exception as exc:
+            # Bridge project discovery and link management work without Ollama.
+            model_error = str(exc)
     return {
         "links": bridge_registry.list_links(),
         "adapters_dir": str(bridge_registry.adapters),
         "manifests_dir": str(bridge_registry.manifests),
         "registered_plugins": runtime["plugin_manager"].scan(),
-        "available_models": runtime["client"].list_models() if runtime["config"].settings.get("bridge_show_models", True) else [],
+        "available_models": models,
+        "ollama_connected": model_error is None,
+        "ollama_error": model_error,
     }
 
 
