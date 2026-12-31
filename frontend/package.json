@@ -9,7 +9,9 @@
     "preview": "vite preview",
     "tauri": "cd .. && tauri --config src-tauri/tauri.conf.json",
     "tauri:dev": "cd .. && tauri dev --config src-tauri/tauri.conf.json",
-    "tauri:build": "cd .. && tauri build --config src-tauri/tauri.conf.json"
+    "tauri:build": "cd .. && tauri build --config src-tauri/tauri.conf.json",
+    "build:bridge": "tsc -b && vite build --mode bridge",
+    "tauri:build:bridge": "cd .. && tauri build --config src-tauri/tauri.conf.json --config src-tauri/tauri.bridge.conf.json --bundles nsis"
   },
   "dependencies": {
     "@tauri-apps/api": "2.8.0",
