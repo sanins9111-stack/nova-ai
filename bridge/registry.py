@@ -67,6 +67,7 @@ class BridgeRegistry:
             "kind": analysis["connection"]["kind"],
             "compatibility": analysis["connection"]["compatibility"],
             "native_manifest": native,
+            "core_plugin_id": str(analysis.get("native_manifest", {}).get("id")) if native else None,
             "permissions": [],
             "controller_model": None,
             "enabled": False,
