@@ -21,12 +21,20 @@ from pydantic import BaseModel, Field
 from main import build_runtime
 from core.conversation_store import ConversationStore
 from core.permission_broker import PermissionBroker
+from bridge.registry import BridgeRegistry
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("NOVA_DATA_DIR", str(ROOT))).expanduser().resolve()
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 permission_broker = PermissionBroker(timeout_seconds=120)
 runtime = build_runtime(ROOT, confirmation_handler=permission_broker.confirm, data_dir=DATA_DIR)
+bridge_registry = BridgeRegistry(DATA_DIR, logging.getLogger("nova.bridge"))
+for _link in bridge_registry.list_links():
+    if _link.get("native_manifest") and Path(_link.get("path", "")).is_dir():
+        try:
+            runtime["plugin_manager"].attach_external_directory(Path(_link["path"]))
+        except Exception:
+            logging.getLogger("nova.bridge").exception("Could not restore native plugin link %s", _link.get("id"))
 store = ConversationStore(DATA_DIR / "storage" / "nova.sqlite3")
 SETTINGS_FILE = DATA_DIR / "settings.local.json"
 app = FastAPI(title="NOVA Local API", version="0.3.0")
@@ -82,6 +90,14 @@ class PluginCapabilityPatch(BaseModel):
 class ModelRolesPatch(BaseModel):
     planner: str | None = Field(default=None, min_length=1, max_length=128)
     executor: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class BridgePathBody(BaseModel):
+    path: str = Field(min_length=1, max_length=4096)
+
+
+class BridgeControllerPatch(BaseModel):
+    controller_model: str | None = Field(default=None, max_length=128)
 
 
 def _load_local_settings() -> None:
@@ -411,6 +427,73 @@ def stop_chat(request_id: str):
         return {"stopped": False, "reason": "request_not_found"}
     event.set()
     return {"stopped": True}
+
+
+@app.get("/api/bridge/status")
+def bridge_status():
+    return {
+        "links": bridge_registry.list_links(),
+        "adapters_dir": str(bridge_registry.adapters),
+        "manifests_dir": str(bridge_registry.manifests),
+        "registered_plugins": runtime["plugin_manager"].scan(),
+        "available_models": runtime["client"].list_models() if runtime["config"].settings.get("bridge_show_models", True) else [],
+    }
+
+
+@app.post("/api/bridge/analyze")
+def bridge_analyze(body: BridgePathBody):
+    try:
+        return bridge_registry.analyze(body.path)
+    except Exception as exc:
+        raise HTTPException(400, f"Project analysis failed: {exc}") from exc
+
+
+@app.post("/api/bridge/link")
+def bridge_link(body: BridgePathBody):
+    try:
+        analysis = bridge_registry.analyze(body.path)
+        item = bridge_registry.link(body.path)
+        if item.get("native_manifest"):
+            try:
+                runtime["plugin_manager"].attach_external_directory(Path(item["path"]))
+            except Exception as exc:
+                bridge_registry.unlink(item["id"])
+                raise HTTPException(400, f"Native NOVA plugin validation failed: {exc}") from exc
+        return {"link": item, "analysis": analysis, "plugins": runtime["plugin_manager"].scan()}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(400, f"Could not link project: {exc}") from exc
+
+
+@app.post("/api/bridge/unlink/{plugin_id}")
+def bridge_unlink(plugin_id: str):
+    try:
+        item = next((x for x in bridge_registry.list_links() if x["id"] == plugin_id), None)
+        if item and item.get("native_manifest"):
+            runtime["plugin_manager"].detach_external_directory(Path(item["path"]))
+        result = bridge_registry.unlink(plugin_id)
+        return {"ok": True, **result, "links": bridge_registry.list_links()}
+    except KeyError as exc:
+        raise HTTPException(404, "Bridge link not found") from exc
+    except Exception as exc:
+        raise HTTPException(400, f"Could not unlink project: {exc}") from exc
+
+
+@app.patch("/api/bridge/{plugin_id}/controller")
+def bridge_set_controller(plugin_id: str, body: BridgeControllerPatch):
+    if body.controller_model:
+        try:
+            installed = runtime["client"].list_models()
+        except Exception as exc:
+            raise HTTPException(503, f"Ollama is unavailable: {exc}") from exc
+        if body.controller_model not in installed:
+            raise HTTPException(400, "Controller model must be an already-installed Ollama tag")
+    try:
+        item = bridge_registry.update_controller(plugin_id, body.controller_model)
+        return {"link": item}
+    except KeyError as exc:
+        raise HTTPException(404, "Bridge link not found") from exc
 
 
 @app.get("/api/plugins")
