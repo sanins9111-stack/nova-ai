@@ -43,7 +43,7 @@
 .bridge-heading p{font-size:12px;color:var(--muted);line-height:1.9;margin:0}
 .bridge-status{display:flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:30px;padding:8px 11px;font-size:10px;white-space:nowrap;color:var(--muted)}
 .bridge-actions{display:flex;gap:10px;flex-wrap:wrap;margin:20px 0 10px}
-.bridge-primary{display:flex;align-items:center;gap:9px;padding:10px 14px;border-radius:9px;border:1px solid var(--accent);background:var(--accent);color:#10251f;font:600 11px inherit}
+.bridge-primary{display:flex;align-items:center;gap:9px;padding:10px 14px;border-radius:9px;border:1px solid var(--accent);background:var(--accent);color:#10251f;font:600 11px "Segoe UI",Tahoma,sans-serif}
 .bridge-primary:disabled{opacity:.55;cursor:wait}
 .bridge-hero>small{display:block;color:var(--muted);font-size:10px;line-height:1.8}
 .bridge-analysis{border-color:#3c7768}
