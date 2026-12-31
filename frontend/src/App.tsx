@@ -50,6 +50,10 @@ export default function App() {
   const [bridgeSearch, setBridgeSearch] = useState("");
   const [bridgeModels, setBridgeModels] = useState<string[]>([]);
   const [bridgeControllerDrafts, setBridgeControllerDrafts] = useState<Record<string, string>>({});
+  const [webUrl, setWebUrl] = useState("");
+  const [webResult, setWebResult] = useState<any | null>(null);
+  const [webSummary, setWebSummary] = useState("");
+  const [webBusy, setWebBusy] = useState(false);
   const [search, setSearch] = useState("");
   const [prefs, setPrefs] = useState({ context_messages: 16, num_ctx: 4096, num_predict: 1024, data_dir: "" });
   const [logs, setLogs] = useState<string[]>([]);
@@ -245,6 +249,48 @@ export default function App() {
       setNotice("مدل کنترل‌کننده برای این اتصال ذخیره شد. انتخاب مدل هنوز به‌معنای فعال شدن اجرای خودکار نیست.");
     } catch (error) {
       setNotice(`ذخیره مدل کنترل‌کننده ناموفق بود: ${String(error)}`);
+    }
+  }
+
+  async function fetchWebLink() {
+    if (!webUrl.trim() || webBusy) return;
+    setWebBusy(true);
+    setWebResult(null);
+    setWebSummary("");
+    try {
+      const response = await apiFetch("/api/web/fetch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: webUrl.trim() }),
+      });
+      if (!response.ok) throw new Error(await response.text());
+      const result = await response.json();
+      setWebResult(result);
+      setNotice("متن صفحه عمومی دریافت و استخراج شد.");
+    } catch (error) {
+      setNotice(`دریافت لینک ناموفق بود: ${String(error)}`);
+    } finally {
+      setWebBusy(false);
+    }
+  }
+
+  async function summarizeWebLink() {
+    if (!webResult || webBusy) return;
+    setWebBusy(true);
+    setWebSummary("");
+    try {
+      const response = await apiFetch("/api/web/summarize", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: webResult.url, title: webResult.title, text: webResult.text.slice(0, 16000) }),
+      });
+      if (!response.ok) throw new Error(await response.text());
+      const result = await response.json();
+      setWebSummary(result.summary || "");
+    } catch (error) {
+      setNotice(`خلاصه‌سازی محلی ناموفق بود: ${String(error)}`);
+    } finally {
+      setWebBusy(false);
     }
   }
 
@@ -787,6 +833,35 @@ export default function App() {
                     </div>
                   </div>
                 )}
+
+                <div className="info-card bridge-web-card">
+                  <div className="bridge-list-header">
+                    <div><h3>NOVA Web — افزودن لینک</h3><small>دریافت صفحه عمومی و استخراج متن قابل‌خواندن</small></div>
+                    <Globe2 size={18}/>
+                  </div>
+                  <div className="bridge-web-form">
+                    <input type="url" className="bridge-search" value={webUrl} onChange={(event) => setWebUrl(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") void fetchWebLink(); }} placeholder="https://example.com/article" />
+                    <button className="bridge-primary" disabled={webBusy || !webUrl.trim()} onClick={() => void fetchWebLink()}>
+                      {webBusy ? <RefreshCw size={15} className="spin"/> : <Globe2 size={15}/>} دریافت صفحه
+                    </button>
+                  </div>
+                  <small className="bridge-web-note">نسخهٔ فعلی لینک‌های عمومی HTTP/HTTPS را دریافت می‌کند؛ مقصدهای محلی/خصوصی مسدود هستند. جست‌وجوی چندمنبعی در این نسخه فعال نیست.</small>
+                  {webResult && (
+                    <div className="bridge-web-result">
+                      <div className="bridge-web-title"><b>{webResult.title}</b><span>{webResult.characters} نویسه{webResult.truncated ? " · متن محدود شده" : ""}</span></div>
+                      <code className="bridge-path">{webResult.url}</code>
+                      <div className="bridge-web-controls">
+                        <button className="outline-btn" disabled={webBusy} onClick={() => void summarizeWebLink()}><Sparkles size={14}/> خلاصه با Ollama محلی</button>
+                        <button className="outline-btn" onClick={() => void navigator.clipboard.writeText(webResult.url)}><Copy size={14}/> کپی منبع</button>
+                      </div>
+                      {webSummary && <div className="bridge-web-summary"><b>خلاصهٔ NOVA</b><div className="markdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{webSummary}</ReactMarkdown></div></div>}
+                      <details className="bridge-web-text">
+                        <summary>نمایش متن استخراج‌شده</summary>
+                        <pre>{webResult.text}</pre>
+                      </details>
+                    </div>
+                  )}
+                </div>
 
                 <div className="info-card">
                   <div className="bridge-list-header">
