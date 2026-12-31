@@ -35,7 +35,52 @@ class PluginManager:
         executable_root = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else self.root.parent
         roots.append((executable_root / "plugins").resolve())
         self.roots=list(dict.fromkeys(roots))
+        self.external_path_file = local/"NOVA_AI"/"external_plugin_dirs.json"
+        self.external_directories: list[Path] = []
+        try:
+            saved_external = json.loads(self.external_path_file.read_text(encoding="utf-8"))
+            if isinstance(saved_external, list):
+                for value in saved_external:
+                    candidate = Path(str(value)).expanduser().resolve()
+                    if candidate.is_dir() and candidate not in self.external_directories:
+                        self.external_directories.append(candidate)
+        except (OSError, ValueError, TypeError):
+            pass
         for p in self.roots: p.mkdir(parents=True,exist_ok=True)
+
+    def attach_external_directory(self, folder: Path) -> Path:
+        """Register one exact external plugin folder; never copy, alter, or own it."""
+        target = Path(folder).expanduser().resolve(strict=True)
+        if not target.is_dir() or target.is_symlink():
+            raise PluginError("External plugin path must be a real directory")
+        manifest = self._manifest_path(target)
+        if manifest is None:
+            raise PluginError("This project has no NOVA plugin.json/plugin.yaml manifest")
+        self._read(manifest)
+        if target not in self.external_directories:
+            self.external_directories.append(target)
+            self.external_path_file.parent.mkdir(parents=True, exist_ok=True)
+            temporary = self.external_path_file.with_suffix(".tmp")
+            temporary.write_text(json.dumps([str(p) for p in self.external_directories], indent=2), encoding="utf-8")
+            temporary.replace(self.external_path_file)
+        self.scan()
+        return target
+
+    def detach_external_directory(self, folder: Path) -> bool:
+        """Remove only NOVA's reference to an external folder; preserve user files."""
+        target = Path(folder).expanduser().resolve()
+        if target not in self.external_directories:
+            return False
+        for pid, item in list(self.states.items()):
+            if Path(item.get("path", "")).resolve() == target and pid in self.modules:
+                self.disable(pid)
+        self.external_directories.remove(target)
+        self.external_path_file.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self.external_path_file.with_suffix(".tmp")
+        temporary.write_text(json.dumps([str(p) for p in self.external_directories], indent=2), encoding="utf-8")
+        temporary.replace(self.external_path_file)
+        self.scan()
+        return True
 
     def _manifest_path(self, folder):
         return next((folder/n for n in ("plugin.json","plugin.yaml","plugin.yml") if (folder/n).is_file()),None)
@@ -59,24 +104,29 @@ class PluginManager:
 
     def scan(self):
         found={}
-        for base in self.roots:
-            for folder in sorted(base.iterdir()) if base.is_dir() else []:
-                if not folder.is_dir() or folder.name.startswith("."): continue
-                path=self._manifest_path(folder)
-                if not path: continue
-                try:
-                    m=self._read(path); pid=m["id"]
-                    if pid in found: raise PluginError("Duplicate plugin id")
-                    active=pid in self.modules
-                    found[pid]={"id":pid,"name":m["name"],"description":m["description"],
-                        "version":m["version"],"nova_version":m["nova_version"],"path":str(folder),
-                        "enabled":bool(self.enabled.get(pid,False) or active),
-                        "status":"active" if active else ("ready" if self.enabled.get(pid,False) else "disabled"),
-                        "tools":m["tools"],"permissions":m["permissions"],"error":None}
-                except Exception as exc:
-                    found[folder.name]={"id":folder.name,"name":folder.name,"description":"",
-                        "version":"","path":str(folder),"enabled":False,"status":"error",
-                        "tools":[],"permissions":[],"error":str(exc)}
+        candidates = [folder for base in self.roots for folder in (sorted(base.iterdir()) if base.is_dir() else [])]
+        candidates.extend(self.external_directories)
+        seen_paths = set()
+        for folder in candidates:
+            folder = Path(folder).resolve()
+            if str(folder).casefold() in seen_paths or not folder.is_dir() or folder.name.startswith("."): continue
+            seen_paths.add(str(folder).casefold())
+            path=self._manifest_path(folder)
+            if not path: continue
+            try:
+                m=self._read(path); pid=m["id"]
+                if pid in found: raise PluginError("Duplicate plugin id")
+                active=pid in self.modules
+                found[pid]={"id":pid,"name":m["name"],"description":m["description"],
+                    "version":m["version"],"nova_version":m["nova_version"],"path":str(folder),
+                    "external": folder in self.external_directories,
+                    "enabled":bool(self.enabled.get(pid,False) or active),
+                    "status":"active" if active else ("ready" if self.enabled.get(pid,False) else "disabled"),
+                    "tools":m["tools"],"permissions":m["permissions"],"error":None}
+            except Exception as exc:
+                found[folder.name]={"id":folder.name,"name":folder.name,"description":"",
+                    "version":"","path":str(folder),"enabled":False,"status":"error",
+                    "tools":[],"permissions":[],"error":str(exc)}
         for pid in set(self.modules)-set(found): self.disable(pid)
         self.states=found
         return self.list()
