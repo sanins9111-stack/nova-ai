@@ -54,6 +54,9 @@ export default function App() {
   const [webResult, setWebResult] = useState<any | null>(null);
   const [webSummary, setWebSummary] = useState("");
   const [webBusy, setWebBusy] = useState(false);
+  const [bridgeTaskRequests, setBridgeTaskRequests] = useState<Record<string, string>>({});
+  const [bridgePlans, setBridgePlans] = useState<Record<string, any>>({});
+  const [bridgeResults, setBridgeResults] = useState<Record<string, any>>({});
   const [search, setSearch] = useState("");
   const [prefs, setPrefs] = useState({ context_messages: 16, num_ctx: 4096, num_predict: 1024, data_dir: "" });
   const [logs, setLogs] = useState<string[]>([]);
@@ -245,7 +248,7 @@ export default function App() {
       });
       if (!response.ok) throw new Error(await response.text());
       const data = await response.json();
-      setBridgeItems((old) => old.map((item) => item.id === id ? data.link : item));
+      setBridgeItems((old) => old.map((item) => item.id === id ? { ...item, ...data.link } : item));
       setNotice("مدل کنترل‌کننده برای این اتصال ذخیره شد. انتخاب مدل هنوز به‌معنای فعال شدن اجرای خودکار نیست.");
     } catch (error) {
       setNotice(`ذخیره مدل کنترل‌کننده ناموفق بود: ${String(error)}`);
@@ -291,6 +294,80 @@ export default function App() {
       setNotice(`خلاصه‌سازی محلی ناموفق بود: ${String(error)}`);
     } finally {
       setWebBusy(false);
+    }
+  }
+
+  async function enableNativeBridgePlugin(id: string) {
+    const item = bridgeItems.find((entry) => entry.id === id);
+    if (!item?.core_plugin_id) return;
+    if (!window.confirm("این افزونه کد Python پروژه را با مجوزهای حساب ویندوز شما و خارج از sandbox سیستم‌عامل بارگذاری می‌کند. فقط کد منبع مورداعتماد را فعال کنید. ادامه؟")) return;
+    setBridgeBusy(true);
+    try {
+      const response = await apiFetch(`/api/bridge/${encodeURIComponent(id)}/enable`, { method: "POST" });
+      if (!response.ok) throw new Error(await response.text());
+      await Promise.all([loadBridgeStatus(), loadPlugins()]);
+      setNotice("افزونهٔ native فعال شد؛ فراخوانی ابزارها همچنان از کنترل دسترسی عبور می‌کند.");
+    } catch (error) {
+      setNotice(`فعال‌سازی افزونه ناموفق بود: ${String(error)}`);
+    } finally {
+      setBridgeBusy(false);
+    }
+  }
+
+  async function disableNativeBridgePlugin(id: string) {
+    setBridgeBusy(true);
+    try {
+      const response = await apiFetch(`/api/bridge/${encodeURIComponent(id)}/disable`, { method: "POST" });
+      if (!response.ok) throw new Error(await response.text());
+      setBridgePlans((old) => { const next = { ...old }; delete next[id]; return next; });
+      await Promise.all([loadBridgeStatus(), loadPlugins()]);
+      setNotice("افزونهٔ native غیرفعال شد.");
+    } catch (error) {
+      setNotice(`غیرفعال‌سازی افزونه ناموفق بود: ${String(error)}`);
+    } finally {
+      setBridgeBusy(false);
+    }
+  }
+
+  async function planBridgeTask(id: string) {
+    const request = (bridgeTaskRequests[id] || "").trim();
+    if (!request || bridgeBusy) return;
+    setBridgeBusy(true);
+    setBridgePlans((old) => { const next = { ...old }; delete next[id]; return next; });
+    setBridgeResults((old) => { const next = { ...old }; delete next[id]; return next; });
+    try {
+      const response = await apiFetch(`/api/bridge/${encodeURIComponent(id)}/plan`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ request }),
+      });
+      if (!response.ok) throw new Error(await response.text());
+      setBridgePlans((old) => ({ ...old, [id]: await response.json() }));
+    } catch (error) {
+      setNotice(`ساخت برنامهٔ ابزار ناموفق بود: ${String(error)}`);
+    } finally {
+      setBridgeBusy(false);
+    }
+  }
+
+  async function executeBridgePlan(id: string) {
+    const plan = bridgePlans[id];
+    if (!plan || busy || bridgeBusy) return;
+    setBusy(true); // Reuse NOVA's live permission prompt while the tool executes.
+    try {
+      const response = await apiFetch("/api/bridge/execute", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ bridge_id: id, tool_id: plan.tool_id, arguments: plan.arguments }),
+      });
+      if (!response.ok) throw new Error(await response.text());
+      const result = await response.json();
+      setBridgeResults((old) => ({ ...old, [id]: result }));
+      setNotice("ابزار اجرا شد و خروجی ساختاریافته دریافت شد.");
+    } catch (error) {
+      setNotice(`اجرای ابزار ناموفق بود یا مجوز رد شد: ${String(error)}`);
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -886,6 +963,46 @@ export default function App() {
                         </select>
                         <button className="outline-btn" onClick={() => void saveBridgeController(item.id)}>ذخیره مدل</button>
                       </div>
+                      {item.native_manifest && (
+                        <div className="bridge-native-controls">
+                          <div className="bridge-native-enable">
+                            {item.enabled
+                              ? <button className="outline-btn danger-outline" disabled={bridgeBusy} onClick={() => void disableNativeBridgePlugin(item.id)}>غیرفعال‌سازی افزونه</button>
+                              : <button className="outline-btn" disabled={bridgeBusy} onClick={() => void enableNativeBridgePlugin(item.id)}><ShieldCheck size={14}/> فعال‌سازی افزونهٔ مورداعتماد</button>}
+                            <small>وضعیت Core: {item.core_status || "ثبت‌نشده"}</small>
+                          </div>
+                          <label className="bridge-task-label">درخواست برای AI Controller</label>
+                          <textarea
+                            className="bridge-task-input"
+                            rows={2}
+                            value={bridgeTaskRequests[item.id] || ""}
+                            onChange={(event) => setBridgeTaskRequests((old) => ({ ...old, [item.id]: event.target.value }))}
+                            placeholder="وظیفه‌ای را برای ابزارهای همین افزونه توضیح دهید..."
+                            disabled={!item.enabled || !item.controller_model || bridgeBusy}
+                          />
+                          <button className="outline-btn" disabled={!item.enabled || !item.controller_model || !bridgeTaskRequests[item.id]?.trim() || bridgeBusy} onClick={() => void planBridgeTask(item.id)}>
+                            <Sparkles size={14}/> ساخت برنامه با مدل کنترل‌کننده
+                          </button>
+                          {bridgePlans[item.id] && (
+                            <div className="bridge-plan">
+                              <div className="bridge-plan-title"><b>برنامهٔ پیشنهادی</b><span>{bridgePlans[item.id].model}</span></div>
+                              <p>{bridgePlans[item.id].rationale}</p>
+                              <div className="bridge-plan-tool">{bridgePlans[item.id].tool_id}</div>
+                              <pre>{JSON.stringify(bridgePlans[item.id].arguments, null, 2)}</pre>
+                              <button className="bridge-primary" disabled={busy || bridgeBusy} onClick={() => void executeBridgePlan(item.id)}>
+                                <Zap size={14}/> اجرای ابزار با کنترل مجوز
+                              </button>
+                              <small className="bridge-web-note">هیچ ابزاری هنگام برنامه‌ریزی اجرا نمی‌شود. این دکمه اجرای واقعی را آغاز می‌کند؛ عملیات مجوزدار در پنجرهٔ تأیید NOVA متوقف می‌ماند.</small>
+                            </div>
+                          )}
+                          {bridgeResults[item.id] && (
+                            <div className="bridge-result">
+                              <b>خروجی ابزار</b>
+                              <pre>{JSON.stringify(bridgeResults[item.id].result, null, 2)}</pre>
+                            </div>
+                          )}
+                        </div>
+                      )}
                       <div className="bridge-link-footer">
                         <small>فایل‌های مدیریتی: {item.adapter_path ? "Adapter ایجاد شده" : "بدون Adapter"}</small>
                         <button className="outline-btn danger-outline" disabled={bridgeBusy} onClick={() => void unlinkBridgeItem(item.id)}><Unplug size={14}/> قطع اتصال</button>
