@@ -16,13 +16,14 @@ from typing import Optional
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from main import build_runtime
 from core.conversation_store import ConversationStore
 from core.permission_broker import PermissionBroker
 from bridge.registry import BridgeRegistry
 from bridge.web import fetch_public_page, validate_public_url
+from core.tool_registry import _validate_contract
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("NOVA_DATA_DIR", str(ROOT))).expanduser().resolve()
@@ -109,6 +110,23 @@ class WebSummarizeBody(BaseModel):
     url: str = Field(min_length=8, max_length=2048)
     title: str = Field(default="", max_length=300)
     text: str = Field(min_length=1, max_length=16000)
+
+
+class BridgeTaskBody(BaseModel):
+    request: str = Field(min_length=1, max_length=12000)
+
+
+class BridgeExecuteBody(BaseModel):
+    bridge_id: str = Field(min_length=1, max_length=64)
+    tool_id: str = Field(min_length=1, max_length=160)
+    arguments: dict[str, Any]
+
+
+class BridgePlan(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    tool_id: str = Field(min_length=1, max_length=160)
+    arguments: dict[str, Any]
+    rationale: str = Field(min_length=1, max_length=1200)
 
 
 def _load_local_settings() -> None:
@@ -485,6 +503,129 @@ def bridge_link(body: BridgePathBody):
         raise
     except Exception as exc:
         raise HTTPException(400, f"Could not link project: {exc}") from exc
+
+
+@app.post("/api/bridge/{plugin_id}/enable")
+def bridge_enable_native_plugin(plugin_id: str):
+    item = next((x for x in bridge_registry.list_links() if x["id"] == plugin_id), None)
+    if item is None:
+        raise HTTPException(404, "Bridge link not found")
+    if not item.get("native_manifest") or not item.get("core_plugin_id"):
+        raise HTTPException(400, "Only a native NOVA plugin manifest can be enabled directly.")
+    try:
+        enabled = runtime["plugin_manager"].enable(item["core_plugin_id"])
+        return {"ok": True, "plugin": enabled, "tools": runtime["registry"].describe_tools()}
+    except Exception as exc:
+        raise HTTPException(400, f"Native plugin could not be enabled: {exc}") from exc
+
+
+@app.post("/api/bridge/{plugin_id}/disable")
+def bridge_disable_native_plugin(plugin_id: str):
+    item = next((x for x in bridge_registry.list_links() if x["id"] == plugin_id), None)
+    if item is None:
+        raise HTTPException(404, "Bridge link not found")
+    if not item.get("native_manifest") or not item.get("core_plugin_id"):
+        raise HTTPException(400, "This Bridge project is not a native NOVA plugin.")
+    try:
+        disabled = runtime["plugin_manager"].disable(item["core_plugin_id"])
+        return {"ok": True, "plugin": disabled}
+    except Exception as exc:
+        raise HTTPException(400, f"Native plugin could not be disabled: {exc}") from exc
+
+
+@app.post("/api/bridge/{plugin_id}/plan")
+def bridge_plan(plugin_id: str, body: BridgeTaskBody):
+    item = next((x for x in bridge_registry.list_links() if x["id"] == plugin_id), None)
+    if item is None:
+        raise HTTPException(404, "Bridge link not found")
+    core_plugin_id = item.get("core_plugin_id")
+    if not core_plugin_id or not item.get("native_manifest"):
+        raise HTTPException(409, "This project has an adapter scaffold but no executable NOVA tool contract.")
+    plugin_state = next((x for x in runtime["plugin_manager"].scan() if x["id"] == core_plugin_id), None)
+    if not plugin_state or plugin_state.get("status") != "active":
+        raise HTTPException(409, "Enable the reviewed native plugin before asking its controller to plan a task.")
+    model = item.get("controller_model")
+    if not model:
+        raise HTTPException(400, "Choose an installed local controller model for this plugin first.")
+    try:
+        installed = runtime["client"].list_models()
+    except Exception as exc:
+        raise HTTPException(503, f"Ollama is unavailable: {exc}") from exc
+    if model not in installed:
+        raise HTTPException(400, "The selected controller model is no longer installed in Ollama.")
+    available_tools = [tool for tool in runtime["registry"].describe_tools() if tool.get("plugin_id") == core_plugin_id]
+    if not available_tools:
+        raise HTTPException(409, "The enabled plugin has no registered tools.")
+    prompt = (
+        "Create a single-step execution plan for the user's request. Select exactly one tool_id "
+        "from the supplied tools. Return a JSON object matching the response schema. Arguments "
+        "must follow that tool's input_schema. Never invent a tool or argument. If the request "
+        "cannot be handled by these tools, select no tool is impossible under the schema; instead "
+        "explain the limitation in rationale and use the first tool only if it truly applies.\n\n"
+        f"User request:\n{body.request}\n\nAvailable tools:\n"
+        + json.dumps(available_tools, ensure_ascii=False)
+    )
+    models = runtime["models"]
+    with models._lock:
+        previous = models.model_roles.get("bridge_controller")
+        models.model_roles["bridge_controller"] = model
+        try:
+            raw = models.chat(
+                "bridge_controller",
+                [
+                    {"role": "system", "content": "You are NOVA AI Controller. Produce only a valid structured tool plan from the provided tool definitions."},
+                    {"role": "user", "content": prompt},
+                ],
+                response_format=BridgePlan.model_json_schema(),
+            )
+        except Exception as exc:
+            raise HTTPException(502, f"Controller model could not create a valid plan: {exc}") from exc
+        finally:
+            if previous is None:
+                models.model_roles.pop("bridge_controller", None)
+            else:
+                models.model_roles["bridge_controller"] = previous
+    try:
+        plan = BridgePlan.model_validate_json(raw)
+    except Exception as exc:
+        raise HTTPException(502, f"Controller returned invalid JSON: {exc}") from exc
+    selected = next((tool for tool in available_tools if tool["id"] == plan.tool_id), None)
+    if selected is None:
+        raise HTTPException(422, "Controller selected a tool that is not registered for this plugin.")
+    try:
+        _validate_contract(plan.arguments, selected.get("input_schema"), f"controller arguments for {plan.tool_id}")
+    except Exception as exc:
+        raise HTTPException(422, f"Controller arguments did not match the tool schema: {exc}") from exc
+    return {
+        "bridge_id": plugin_id,
+        "plugin_id": core_plugin_id,
+        "model": model,
+        "tool_id": plan.tool_id,
+        "arguments": plan.arguments,
+        "rationale": plan.rationale,
+        "requires_user_action": True,
+    }
+
+
+@app.post("/api/bridge/execute")
+def bridge_execute(body: BridgeExecuteBody):
+    item = next((x for x in bridge_registry.list_links() if x["id"] == body.bridge_id), None)
+    if item is None:
+        raise HTTPException(404, "Bridge link not found")
+    if not item.get("native_manifest") or not item.get("core_plugin_id"):
+        raise HTTPException(409, "No executable native NOVA plugin is linked.")
+    plugin_id = item["core_plugin_id"]
+    plugin_state = next((x for x in runtime["plugin_manager"].scan() if x["id"] == plugin_id), None)
+    if not plugin_state or plugin_state.get("status") != "active":
+        raise HTTPException(409, "Enable the plugin before executing its tools.")
+    tool = next((t for t in runtime["registry"].describe_tools() if t["id"] == body.tool_id), None)
+    if not tool or tool.get("plugin_id") != plugin_id:
+        raise HTTPException(403, "Requested tool does not belong to this linked plugin.")
+    try:
+        result = runtime["registry"].execute(body.tool_id, body.arguments)
+        return {"ok": True, "tool_id": body.tool_id, "result": result}
+    except Exception as exc:
+        raise HTTPException(400, f"Tool execution failed or permission was denied: {exc}") from exc
 
 
 @app.post("/api/bridge/unlink/{plugin_id}")
