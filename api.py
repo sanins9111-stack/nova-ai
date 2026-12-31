@@ -22,6 +22,7 @@ from main import build_runtime
 from core.conversation_store import ConversationStore
 from core.permission_broker import PermissionBroker
 from bridge.registry import BridgeRegistry
+from bridge.web import fetch_public_page, validate_public_url
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("NOVA_DATA_DIR", str(ROOT))).expanduser().resolve()
@@ -99,6 +100,15 @@ class BridgePathBody(BaseModel):
 
 class BridgeControllerPatch(BaseModel):
     controller_model: str | None = Field(default=None, max_length=128)
+
+class WebLinkBody(BaseModel):
+    url: str = Field(min_length=8, max_length=2048)
+
+
+class WebSummarizeBody(BaseModel):
+    url: str = Field(min_length=8, max_length=2048)
+    title: str = Field(default="", max_length=300)
+    text: str = Field(min_length=1, max_length=16000)
 
 
 def _load_local_settings() -> None:
@@ -505,6 +515,37 @@ def bridge_set_controller(plugin_id: str, body: BridgeControllerPatch):
         return {"link": item}
     except KeyError as exc:
         raise HTTPException(404, "Bridge link not found") from exc
+
+
+@app.post("/api/web/fetch")
+def web_fetch(body: WebLinkBody):
+    try:
+        return fetch_public_page(body.url)
+    except Exception as exc:
+        raise HTTPException(400, f"Could not fetch web link: {exc}") from exc
+
+
+@app.post("/api/web/summarize")
+def web_summarize(body: WebSummarizeBody):
+    try:
+        source_url = validate_public_url(body.url)
+        prompt = (
+            "Summarize only the source text supplied below. Do not invent facts, citations, "
+            "dates, or claims absent from it. Separate key points from uncertainties. "
+            "Respond in Persian unless the source is clearly written in another language.\n\n"
+            f"Source title: {body.title}\nSource URL: {source_url}\n\n"
+            f"Extracted page text:\n{body.text}"
+        )
+        summary = runtime["models"].chat(
+            "planner",
+            [
+                {"role": "system", "content": "You are NOVA Web, a careful local research assistant. Use only the provided retrieved source text."},
+                {"role": "user", "content": prompt},
+            ],
+        )
+        return {"url": source_url, "title": body.title, "summary": summary, "model": runtime["models"].model_roles.get("planner")}
+    except Exception as exc:
+        raise HTTPException(503, f"Local summary could not be generated: {exc}") from exc
 
 
 @app.get("/api/plugins")
