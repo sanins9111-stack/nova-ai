@@ -468,11 +468,19 @@ def bridge_status():
         except Exception as exc:
             # Bridge project discovery and link management work without Ollama.
             model_error = str(exc)
+    plugin_states = runtime["plugin_manager"].scan()
+    plugin_map = {entry["id"]: entry for entry in plugin_states}
+    links = bridge_registry.list_links()
+    for link in links:
+        native_state = plugin_map.get(link.get("core_plugin_id"))
+        link["core_status"] = native_state.get("status") if native_state else "not_registered"
+        link["enabled"] = bool(native_state and native_state.get("status") == "active")
+        link["core_error"] = native_state.get("error") if native_state else None
     return {
-        "links": bridge_registry.list_links(),
+        "links": links,
         "adapters_dir": str(bridge_registry.adapters),
         "manifests_dir": str(bridge_registry.manifests),
-        "registered_plugins": runtime["plugin_manager"].scan(),
+        "registered_plugins": plugin_states,
         "available_models": models,
         "ollama_connected": model_error is None,
         "ollama_error": model_error,
@@ -560,8 +568,8 @@ def bridge_plan(plugin_id: str, body: BridgeTaskBody):
         "Create a single-step execution plan for the user's request. Select exactly one tool_id "
         "from the supplied tools. Return a JSON object matching the response schema. Arguments "
         "must follow that tool's input_schema. Never invent a tool or argument. If the request "
-        "cannot be handled by these tools, select no tool is impossible under the schema; instead "
-        "explain the limitation in rationale and use the first tool only if it truly applies.\n\n"
+        "cannot be handled by these tools, set tool_id to the literal NO_TOOL and explain why in rationale. "
+        "Do not choose an unrelated tool.\n\n"
         f"User request:\n{body.request}\n\nAvailable tools:\n"
         + json.dumps(available_tools, ensure_ascii=False)
     )
@@ -589,6 +597,8 @@ def bridge_plan(plugin_id: str, body: BridgeTaskBody):
         plan = BridgePlan.model_validate_json(raw)
     except Exception as exc:
         raise HTTPException(502, f"Controller returned invalid JSON: {exc}") from exc
+    if plan.tool_id == "NO_TOOL":
+        raise HTTPException(409, f"Controller could not map the request to an available tool: {plan.rationale}")
     selected = next((tool for tool in available_tools if tool["id"] == plan.tool_id), None)
     if selected is None:
         raise HTTPException(422, "Controller selected a tool that is not registered for this plugin.")
