@@ -342,7 +342,8 @@ export default function App() {
         body: JSON.stringify({ request }),
       });
       if (!response.ok) throw new Error(await response.text());
-      setBridgePlans((old) => ({ ...old, [id]: await response.json() }));
+      const plan = await response.json();
+      setBridgePlans((old) => ({ ...old, [id]: plan }));
     } catch (error) {
       setNotice(`ساخت برنامهٔ ابزار ناموفق بود: ${String(error)}`);
     } finally {
