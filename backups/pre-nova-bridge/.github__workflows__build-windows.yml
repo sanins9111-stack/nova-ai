@@ -1,0 +1,214 @@
+name: Build NOVA Windows Desktop
+
+on:
+  push:
+    branches:
+      - main
+      - 'fix/**'
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nova-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build Windows installer (x64)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            choco install nsis -y --no-progress
+          }
+          $nsisPath = 'C:\Program Files (x86)\NSIS'
+          if (Test-Path $nsisPath) {
+            Add-Content -Path $env:GITHUB_PATH -Value $nsisPath
+            $env:Path = "$nsisPath;$env:Path"
+          }
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            throw 'NSIS compiler makensis was not found on PATH.'
+          }
+          makensis /VERSION
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller==6.15.0
+
+      - name: Validate Python source and tests
+        run: |
+          python -m compileall -q .
+          python -m unittest discover -s tests -v
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm install --no-audit --no-fund
+
+      - name: Build Python backend sidecar
+        shell: pwsh
+        run: |
+          python -m PyInstaller --clean --noconfirm --distpath dist/sidecar --workpath build/pyinstaller nova-backend.spec
+          $built = Join-Path $PWD 'dist/sidecar/nova-backend.exe'
+          if (-not (Test-Path $built)) { throw "PyInstaller output missing: $built" }
+          $targetDir = Join-Path $PWD 'src-tauri/binaries'
+          New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
+          Copy-Item $built (Join-Path $targetDir 'nova-backend-x86_64-pc-windows-msvc.exe') -Force
+
+      - name: Smoke-test packaged Python sidecar
+        shell: pwsh
+        run: |
+          $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+          $listener.Start()
+          $port = $listener.LocalEndpoint.Port
+          $listener.Stop()
+
+          $env:NOVA_API_TOKEN = [guid]::NewGuid().ToString('N')
+          $env:NOVA_DATA_DIR = Join-Path $env:RUNNER_TEMP 'nova-sidecar-smoke'
+          $logDir = Join-Path $env:NOVA_DATA_DIR 'logs'
+          New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+
+          $stdoutPath = Join-Path $env:RUNNER_TEMP 'nova-sidecar.stdout.log'
+          $stderrPath = Join-Path $env:RUNNER_TEMP 'nova-sidecar.stderr.log'
+          Remove-Item $stdoutPath, $stderrPath -Force -ErrorAction SilentlyContinue
+
+          $sidecar = Join-Path $PWD 'dist/sidecar/nova-backend.exe'
+          $process = Start-Process -FilePath $sidecar -ArgumentList @('--host', '127.0.0.1', '--port', "$port") -PassThru -WindowStyle Hidden -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
+          $ready = $false
+          $lastError = 'The health endpoint did not respond.'
+          try {
+            # One-file PyInstaller startup can be slow on a fresh Windows runner
+            # while the executable extracts its bundled runtime and resources.
+            for ($attempt = 0; $attempt -lt 120; $attempt++) {
+              $process.Refresh()
+              if ($process.HasExited) {
+                throw "NOVA sidecar exited early with code $($process.ExitCode)."
+              }
+              try {
+                $health = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/health" -Headers @{ Authorization = "Bearer $env:NOVA_API_TOKEN" } -TimeoutSec 2
+                if ($health.ok -eq $true) { $ready = $true; break }
+                $lastError = "Health endpoint returned an unexpected response: $($health | ConvertTo-Json -Compress)"
+              } catch {
+                $lastError = $_.Exception.Message
+              }
+              Start-Sleep -Milliseconds 500
+            }
+
+            if (-not $ready) {
+              $details = @()
+              $sidecarLog = Join-Path $logDir 'nova.log'
+              if (Test-Path $sidecarLog) {
+                $details += '--- NOVA bootstrap/application log ---'
+                $details += Get-Content $sidecarLog -Tail 160
+              }
+              if (Test-Path $stdoutPath) {
+                $details += '--- Sidecar stdout ---'
+                $details += Get-Content $stdoutPath -Tail 80
+              }
+              if (Test-Path $stderrPath) {
+                $details += '--- Sidecar stderr ---'
+                $details += Get-Content $stderrPath -Tail 80
+              }
+              $diagnosticText = $details -join [Environment]::NewLine
+              throw ("Packaged Python sidecar did not become healthy within 60 seconds." + [Environment]::NewLine + "Last health check: $lastError" + [Environment]::NewLine + $diagnosticText)
+            }
+
+            $shutdown = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$port/api/shutdown" -Headers @{ Authorization = "Bearer $env:NOVA_API_TOKEN" } -TimeoutSec 10
+            if ($shutdown.ok -ne $true) { throw 'Packaged Python sidecar did not acknowledge orderly shutdown.' }
+            Write-Host "Sidecar health and orderly shutdown OK; Ollama is not required for this smoke test."
+          } finally {
+            $process.Refresh()
+            if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue }
+          }
+
+      - name: Build Tauri Windows installer
+        working-directory: frontend
+        run: npm run tauri:build -- --bundles nsis
+
+      - name: Stage installer
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem 'src-tauri/target/release/bundle/nsis/*.exe' | Select-Object -First 1
+          if (-not $installer) { throw 'Tauri did not produce an NSIS installer.' }
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item $installer.FullName 'dist/NOVA-Setup.exe' -Force
+          if ((Get-Item 'dist/NOVA-Setup.exe').Length -lt 1MB) { throw 'Installer is unexpectedly small.' }
+          Get-FileHash 'dist/NOVA-Setup.exe' -Algorithm SHA256 | Format-List
+
+      - name: Upload NOVA installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NOVA-Windows-Installer
+          path: dist/NOVA-Setup.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+      - name: Package external sample plugins
+        shell: pwsh
+        run: |
+          Compress-Archive -Path 'plugins/sample_calculator' -DestinationPath 'dist/NOVA-Sample-Calculator.zip' -Force
+          Compress-Archive -Path 'plugins/sample_system_info' -DestinationPath 'dist/NOVA-Sample-System-Info.zip' -Force
+
+      - name: Upload sample plugin packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: NOVA-Plugin-Samples
+          path: dist/NOVA-Sample-*.zip
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download installer artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: NOVA-Windows-Installer
+          path: dist
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: dist/NOVA-Setup.exe
