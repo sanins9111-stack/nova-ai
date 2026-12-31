@@ -2,13 +2,18 @@
 from __future__ import annotations
 import json
 import logging
+import os
 from pathlib import Path
 from typing import Any
 from .analyzer import ProjectAnalyzer
 
 class BridgeRegistry:
     def __init__(self, data_dir: Path, logger: logging.Logger | None = None) -> None:
-        self.root = (Path(data_dir) / "bridge").resolve()
+        shared_root = Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local"))) / "NOVA_AI"
+        # Main NOVA and the separately-installed Bridge must share one registry.
+        # Their Tauri application identifiers intentionally keep private settings
+        # separate, so Bridge state lives in the common NOVA user-data directory.
+        self.root = (Path(os.environ.get("NOVA_BRIDGE_DATA_DIR", str(shared_root / "bridge")))).expanduser().resolve()
         self.adapters = self.root / "adapters"
         self.manifests = self.root / "manifests"
         self.registry_file = self.root / "links.json"
