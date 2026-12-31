@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
 import {
   Activity, Archive, ArrowUp, Code2, Copy, FilePlus2, Globe2, Menu,
   MessageSquare, Moon, MoreHorizontal, PanelLeftClose, Plus, RefreshCw,
   Search, Settings, Shield, SlidersHorizontal, Sparkles, Square, Sun,
-  Trash2, Workflow, Zap, Check, ChevronDown, Pencil,
+  Trash2, Workflow, Zap, Check, ChevronDown, Pencil, FolderOpen, Plug, Unplug, FileSearch, ShieldCheck,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -23,8 +24,9 @@ type Message = {
 };
 type BackendConfig = { baseUrl: string; token: string };
 type PermissionRequest = { id: string; tool_id: string; permission: string; reason: string };
-type Page = "chat" | "models" | "memory" | "plugins" | "settings" | "logs";
+type Page = "chat" | "models" | "memory" | "plugins" | "bridge" | "settings" | "logs";
 
+const BRIDGE_MODE = import.meta.env.MODE === "bridge";
 const DEV_API = import.meta.env.VITE_API_URL || "http://127.0.0.1:8765";
 
 export default function App() {
@@ -36,12 +38,18 @@ export default function App() {
   const [modelMode, setModelMode] = useState("auto");
   const [dark, setDark] = useState(true);
   const [sidebar, setSidebar] = useState(true);
-  const [page, setPage] = useState<Page>("chat");
+  const [page, setPage] = useState<Page>(BRIDGE_MODE ? "bridge" : "chat");
   const [status, setStatus] = useState<any>({});
   const [pluginItems, setPluginItems] = useState<any[]>([]);
   const [pluginTools, setPluginTools] = useState<any[]>([]);
   const [pluginCapabilities, setPluginCapabilities] = useState<Record<string, any>>({});
   const [pluginBusy, setPluginBusy] = useState(false);
+  const [bridgeItems, setBridgeItems] = useState<any[]>([]);
+  const [bridgeAnalysis, setBridgeAnalysis] = useState<any | null>(null);
+  const [bridgeBusy, setBridgeBusy] = useState(false);
+  const [bridgeSearch, setBridgeSearch] = useState("");
+  const [bridgeModels, setBridgeModels] = useState<string[]>([]);
+  const [bridgeControllerDrafts, setBridgeControllerDrafts] = useState<Record<string, string>>({});
   const [search, setSearch] = useState("");
   const [prefs, setPrefs] = useState({ context_messages: 16, num_ctx: 4096, num_predict: 1024, data_dir: "" });
   const [logs, setLogs] = useState<string[]>([]);
@@ -136,6 +144,108 @@ export default function App() {
       const response = await apiFetch("/api/plugins/open-folder", { method: "POST" });
       if (!response.ok) throw new Error(await response.text());
     } catch (error) { setNotice(`باز کردن پوشه افزونه‌ها ناموفق بود: ${String(error)}`); }
+  }
+
+  async function loadBridgeStatus() {
+    try {
+      const response = await apiFetch("/api/bridge/status");
+      if (!response.ok) throw new Error(await response.text());
+      const data = await response.json();
+      setBridgeItems(data.links || []);
+      const drafts: Record<string, string> = {};
+      for (const item of data.links || []) drafts[item.id] = item.controller_model || "";
+      setBridgeControllerDrafts(drafts);
+    } catch (error) {
+      setNotice(`بارگذاری NOVA Bridge ناموفق بود: ${String(error)}`);
+    }
+    try {
+      const response = await apiFetch("/api/models");
+      if (response.ok) {
+        const data = await response.json();
+        setBridgeModels(data.installed || []);
+      } else {
+        setBridgeModels([]);
+      }
+    } catch {
+      setBridgeModels([]);
+    }
+  }
+
+  async function analyzeLocalPlugin() {
+    setNotice("");
+    setBridgeBusy(true);
+    setBridgeAnalysis(null);
+    try {
+      const selected = await open({ directory: true, multiple: false, title: "انتخاب پوشه پروژه برای بررسی" });
+      if (!selected || Array.isArray(selected)) return;
+      const response = await apiFetch("/api/bridge/analyze", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: selected }),
+      });
+      if (!response.ok) throw new Error(await response.text());
+      setBridgeAnalysis(await response.json());
+    } catch (error) {
+      setNotice(`تحلیل پوشه انجام نشد: ${String(error)}`);
+    } finally {
+      setBridgeBusy(false);
+    }
+  }
+
+  async function confirmBridgeLink() {
+    if (!bridgeAnalysis?.path || bridgeBusy) return;
+    setBridgeBusy(true);
+    try {
+      const response = await apiFetch("/api/bridge/link", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: bridgeAnalysis.path }),
+      });
+      if (!response.ok) throw new Error(await response.text());
+      const result = await response.json();
+      setBridgeAnalysis(null);
+      await Promise.all([loadBridgeStatus(), loadPlugins()]);
+      setNotice(result.link?.native_manifest
+        ? "اتصال افزونهٔ NOVA ثبت شد؛ افزونه به‌صورت غیرفعال باقی می‌ماند."
+        : "پروژه لینک شد و Adapter اولیه ساخته شد؛ اتصال اجرایی هنوز نیازمند پیاده‌سازی و آزمون است.");
+    } catch (error) {
+      setNotice(`اتصال پروژه ناموفق بود: ${String(error)}`);
+    } finally {
+      setBridgeBusy(false);
+    }
+  }
+
+  async function unlinkBridgeItem(id: string) {
+    if (!window.confirm("فقط اتصال و فایل‌های مدیریتی NOVA Bridge حذف می‌شوند. پوشه و فایل‌های پروژه اصلی دست‌نخورده باقی می‌مانند. ادامه می‌دهید؟")) return;
+    setBridgeBusy(true);
+    try {
+      const response = await apiFetch(`/api/bridge/unlink/${encodeURIComponent(id)}`, { method: "POST" });
+      if (!response.ok) throw new Error(await response.text());
+      const result = await response.json();
+      await Promise.all([loadBridgeStatus(), loadPlugins()]);
+      setNotice(result.source_preserved ? "اتصال حذف شد؛ پروژه اصلی حفظ شده است." : "اتصال حذف شد.");
+    } catch (error) {
+      setNotice(`قطع اتصال ناموفق بود: ${String(error)}`);
+    } finally {
+      setBridgeBusy(false);
+    }
+  }
+
+  async function saveBridgeController(id: string) {
+    const selectedModel = bridgeControllerDrafts[id] || "";
+    try {
+      const response = await apiFetch(`/api/bridge/${encodeURIComponent(id)}/controller`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ controller_model: selectedModel || null }),
+      });
+      if (!response.ok) throw new Error(await response.text());
+      const data = await response.json();
+      setBridgeItems((old) => old.map((item) => item.id === id ? data.link : item));
+      setNotice("مدل کنترل‌کننده برای این اتصال ذخیره شد. انتخاب مدل هنوز به‌معنای فعال شدن اجرای خودکار نیست.");
+    } catch (error) {
+      setNotice(`ذخیره مدل کنترل‌کننده ناموفق بود: ${String(error)}`);
+    }
   }
 
   async function loadStatus() {
@@ -443,6 +553,8 @@ export default function App() {
         .catch(() => setLogs([]));
     } else if (page === "plugins") {
       void loadPlugins();
+    } else if (page === "bridge") {
+      void loadBridgeStatus();
     } else if (page === "models") {
       apiFetch("/api/models").then((response) => response.json()).then((data) => {
         setModelList(data.installed || []);
@@ -468,31 +580,36 @@ export default function App() {
     models: "مدیریت مدل‌ها",
     memory: "حافظه",
     plugins: "افزونه‌ها",
+    bridge: "NOVA Bridge",
     settings: "تنظیمات",
     logs: "گزارش‌ها",
   };
 
   return (
-    <div className={dark ? "app dark" : "app light"} dir="rtl">
+    <div className={`${dark ? "app dark" : "app light"} ${BRIDGE_MODE ? "bridge-shell" : ""}`} dir="rtl">
       {sidebar && (
         <aside className="sidebar">
           <div className="brand">
             <div className="brand-mark"><img src="./nova-mark.svg" alt="" /></div>
-            <div><b>NOVA</b><small>LOCAL INTELLIGENCE</small></div>
+            <div><b>{BRIDGE_MODE ? "NOVA Bridge" : "NOVA"}</b><small>{BRIDGE_MODE ? "TOOL CONNECTIVITY" : "LOCAL INTELLIGENCE"}</small></div>
             <button className="icon-btn push" onClick={() => setSidebar(false)} title="بستن نوار کناری"><PanelLeftClose size={18} /></button>
           </div>
-          <button className="new-chat" onClick={() => void createConversation()}><Plus size={17} /> گفتگوی جدید <span>Ctrl K</span></button>
-          <div className="side-search"><Search size={15} /><input placeholder="جستجو در گفتگوها" value={search} onChange={(event) => setSearch(event.target.value)} /></div>
-          <div className="side-label">فضای کاری</div>
-          <button className={page === "chat" ? "nav active" : "nav"} onClick={() => setPage("chat")}><MessageSquare size={17} /> گفتگوها</button>
-          <button className={page === "models" ? "nav active" : "nav"} onClick={() => setPage("models")}><Workflow size={17} /> مدیریت مدل‌ها</button>
-          <button className={page === "memory" ? "nav active" : "nav"} onClick={() => setPage("memory")}><Archive size={17} /> حافظه NOVA</button>
-          <button className={page === "plugins" ? "nav active" : "nav"} onClick={() => setPage("plugins")}><Zap size={17} /> افزونه‌ها</button>
-          <button className={page === "settings" ? "nav active" : "nav"} onClick={() => setPage("settings")}><SlidersHorizontal size={17} /> تنظیمات</button>
-          <button className={page === "logs" ? "nav active" : "nav"} onClick={() => setPage("logs")}><Activity size={17} /> گزارش خطاها</button>
-
-          <div className="history-head"><span>گفتگوهای اخیر</span><MoreHorizontal size={16} /></div>
-          <div className="history-list">
+          {!BRIDGE_MODE && (
+            <>
+              <button className="new-chat" onClick={() => void createConversation()}><Plus size={17} /> گفتگوی جدید <span>Ctrl K</span></button>
+              <div className="side-search"><Search size={15} /><input placeholder="جستجو در گفتگوها" value={search} onChange={(event) => setSearch(event.target.value)} /></div>
+              <div className="side-label">فضای کاری</div>
+              <button className={page === "chat" ? "nav active" : "nav"} onClick={() => setPage("chat")}><MessageSquare size={17} /> گفتگوها</button>
+              <button className={page === "models" ? "nav active" : "nav"} onClick={() => setPage("models")}><Workflow size={17} /> مدیریت مدل‌ها</button>
+              <button className={page === "memory" ? "nav active" : "nav"} onClick={() => setPage("memory")}><Archive size={17} /> حافظه NOVA</button>
+              <button className={page === "plugins" ? "nav active" : "nav"} onClick={() => setPage("plugins")}><Zap size={17} /> افزونه‌ها</button>
+              <button className={page === "settings" ? "nav active" : "nav"} onClick={() => setPage("settings")}><SlidersHorizontal size={17} /> تنظیمات</button>
+              <button className={page === "logs" ? "nav active" : "nav"} onClick={() => setPage("logs")}><Activity size={17} /> گزارش خطاها</button>
+              <div className="history-head"><span>گفتگوهای اخیر</span><MoreHorizontal size={16} /></div>
+            </>
+          )}
+          <button className={page === "bridge" ? "nav active" : "nav"} onClick={() => setPage("bridge")}><Plug size={17} /> NOVA Bridge</button>
+          {!BRIDGE_MODE && <div className="history-list">
             {filtered.map((conversation) => (
               <div key={conversation.id} className={`history-item ${currentId === conversation.id ? "selected" : ""}`}>
                 <button onClick={() => { void openConversation(conversation.id); setPage("chat"); }}>
@@ -502,8 +619,8 @@ export default function App() {
                 <button className="delete" onClick={() => void deleteConversation(conversation.id)} title="حذف گفتگو"><Trash2 size={14} /></button>
               </div>
             ))}
-          </div>
-          <div className="sidebar-foot">
+          </div>}
+          {!BRIDGE_MODE && <div className="sidebar-foot">
             <div className="connection">
               <i className={status.ollama_connected ? "online" : "offline"} />
               <span>{status.ollama_connected ? "Ollama متصل است" : "Ollama در دسترس نیست"}</span>
@@ -514,7 +631,7 @@ export default function App() {
               <div><b>NOVA Workspace</b><small>محلی · خصوصی</small></div>
               <Settings size={17} className="push muted" />
             </button>
-          </div>
+          </div>}
         </aside>
       )}
 
@@ -617,6 +734,97 @@ export default function App() {
               <h1>{pageName[page]}</h1>
               <p>مدیریت اجزای محلی و تنظیمات محیط NOVA</p>
             </div>
+
+            {page === "bridge" && (
+              <>
+                <div className="info-card bridge-hero">
+                  <div className="bridge-heading">
+                    <div>
+                      <div className="eyebrow">NOVA EXTENSION LAYER</div>
+                      <h2>اتصال ابزارها و پروژه‌ها</h2>
+                      <p>یک پروژه محلی را بررسی کنید، نوع رابط و وابستگی‌های آن را ببینید و اتصال مدیریت‌شده بسازید.</p>
+                    </div>
+                    <div className="bridge-status"><i className={status.ollama_connected ? "online" : "offline"} />{status.ollama_connected ? "Ollama متصل" : "Ollama مستقل از اسکن"}</div>
+                  </div>
+                  <div className="bridge-actions">
+                    <button className="bridge-primary" disabled={bridgeBusy} onClick={() => void analyzeLocalPlugin()}>
+                      {bridgeBusy ? <RefreshCw size={16} className="spin" /> : <FolderOpen size={16} />}
+                      Add Local Plugin — افزودن افزونه از پوشه
+                    </button>
+                    <button className="outline-btn" disabled={bridgeBusy} onClick={() => void loadBridgeStatus()}><RefreshCw size={15}/> تازه‌سازی اتصالات</button>
+                  </div>
+                  <small>بررسی فقط فایل‌ها و manifest را می‌خواند؛ هیچ اسکریپت، installer، container یا وابستگی ناشناسی اجرا نمی‌شود.</small>
+                </div>
+
+                {bridgeAnalysis && (
+                  <div className="info-card bridge-analysis">
+                    <div className="bridge-card-top">
+                      <div><span className="bridge-kicker">STATIC ANALYSIS</span><h3>{bridgeAnalysis.name}</h3><small className="bridge-path">{bridgeAnalysis.path}</small></div>
+                      <span className={`bridge-compat ${bridgeAnalysis.connection?.compatibility || ""}`}>{bridgeAnalysis.connection?.compatibility || "analysis_only"}</span>
+                    </div>
+                    <p>{bridgeAnalysis.description}</p>
+                    <div className="bridge-tags">{(bridgeAnalysis.technologies || []).map((tech: string) => <span key={tech}>{tech}</span>)}</div>
+                    <div className="bridge-facts">
+                      <div><small>نوع اتصال پیشنهادی</small><b>{bridgeAnalysis.connection?.kind || "manual"}</b></div>
+                      <div><small>نشانه‌های AI داخلی</small><b>{bridgeAnalysis.ai?.assessment === "likely_internal_ai" ? "احتمالاً پیدا شد" : "شناسایی نشد"}</b></div>
+                      <div><small>فایل‌های بررسی‌شده</small><b>{bridgeAnalysis.scan?.files_examined ?? 0}</b></div>
+                      <div><small>کد اجراشده</small><b>هیچ‌کدام</b></div>
+                    </div>
+                    <p className="route-reason">{bridgeAnalysis.connection?.reason}</p>
+                    <div className="bridge-interfaces">
+                      {bridgeAnalysis.interfaces?.rest_api && <span>REST API</span>}
+                      {bridgeAnalysis.interfaces?.mcp && <span>MCP</span>}
+                      {bridgeAnalysis.interfaces?.cli && <span>CLI</span>}
+                      {bridgeAnalysis.interfaces?.docker && <span>Docker</span>}
+                      {bridgeAnalysis.interfaces?.native_nova_plugin && <span>NOVA Manifest</span>}
+                    </div>
+                    {bridgeAnalysis.dependencies?.python?.length > 0 && <p className="bridge-deps"><b>Python:</b> {bridgeAnalysis.dependencies.python.join(", ")}</p>}
+                    {bridgeAnalysis.dependencies?.node?.length > 0 && <p className="bridge-deps"><b>Node:</b> {bridgeAnalysis.dependencies.node.join(", ")}</p>}
+                    {bridgeAnalysis.native_manifest_error && <p className="route-reason">خطای manifest: {bridgeAnalysis.native_manifest_error}</p>}
+                    <div className="plugin-row">
+                      <button className="bridge-primary" disabled={bridgeBusy} onClick={() => void confirmBridgeLink()}><Plug size={15}/> ساخت اتصال و Adapter</button>
+                      <button className="outline-btn" disabled={bridgeBusy} onClick={() => setBridgeAnalysis(null)}>لغو</button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="info-card">
+                  <div className="bridge-list-header">
+                    <div><h3>اتصالات ثبت‌شده</h3><small>{bridgeItems.length} اتصال در NOVA Bridge</small></div>
+                    <input className="bridge-search" placeholder="جست‌وجوی افزونه‌ها" value={bridgeSearch} onChange={(event) => setBridgeSearch(event.target.value)} />
+                  </div>
+                  {bridgeItems.filter((item) => (item.name + " " + item.id + " " + item.kind).toLowerCase().includes(bridgeSearch.toLowerCase())).map((item) => (
+                    <article className="bridge-link-card" key={item.id}>
+                      <div className="bridge-link-head">
+                        <div className="bridge-link-icon"><Plug size={17}/></div>
+                        <div className="bridge-link-title"><b>{item.name}</b><small>{item.id} · {item.kind} · v{item.version || "0.0.0"}</small></div>
+                        <span className={item.native_manifest ? "bridge-state native" : "bridge-state manual"}>{item.status}</span>
+                      </div>
+                      <p className="bridge-path">{item.path}</p>
+                      <p className="route-reason">{item.reason}</p>
+                      {!item.path_exists && <p className="bridge-warning">پوشهٔ پروژه در مسیر قبلی پیدا نشد.</p>}
+                      <div className="bridge-controller">
+                        <label>مدل کنترل‌کننده</label>
+                        <select className="model-role-select" value={bridgeControllerDrafts[item.id] || ""} onChange={(event) => setBridgeControllerDrafts((old) => ({ ...old, [item.id]: event.target.value }))}>
+                          <option value="">بدون انتخاب مدل</option>
+                          {bridgeModels.map((model) => <option key={model} value={model}>{model}</option>)}
+                        </select>
+                        <button className="outline-btn" onClick={() => void saveBridgeController(item.id)}>ذخیره مدل</button>
+                      </div>
+                      <div className="bridge-link-footer">
+                        <small>فایل‌های مدیریتی: {item.adapter_path ? "Adapter ایجاد شده" : "بدون Adapter"}</small>
+                        <button className="outline-btn danger-outline" disabled={bridgeBusy} onClick={() => void unlinkBridgeItem(item.id)}><Unplug size={14}/> قطع اتصال</button>
+                      </div>
+                    </article>
+                  ))}
+                  {bridgeItems.length === 0 && <div className="bridge-empty"><FileSearch size={24}/><b>هنوز اتصالی ثبت نشده است</b><small>برای شروع یک پوشهٔ پروژه را انتخاب و بررسی کنید.</small></div>}
+                </div>
+
+                <div className="info-card bridge-security">
+                  <div className="plugin-row"><ShieldCheck size={18}/><div><b>محدودیت‌های امنیتی نسخهٔ فعلی</b><small>پروژه‌های Python، Node، Docker، MCP و REST ابتدا فقط تحلیل می‌شوند. ساخت Adapter خودکار برای موارد بدون قرارداد معتبر، اسکلت اولیه تولید می‌کند و به‌معنای پشتیبانی اجرایی نیست. پروژهٔ اصلی هرگز با قطع اتصال حذف نمی‌شود.</small></div></div>
+                </div>
+              </>
+            )}
 
             {page === "models" && (
               <>
