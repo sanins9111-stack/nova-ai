@@ -28,7 +28,8 @@ DATA_DIR = Path(os.environ.get("NOVA_DATA_DIR", str(ROOT))).expanduser().resolve
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 permission_broker = PermissionBroker(timeout_seconds=120)
 runtime = build_runtime(ROOT, confirmation_handler=permission_broker.confirm, data_dir=DATA_DIR)
-bridge_registry = BridgeRegistry(DATA_DIR, logging.getLogger("nova.bridge"))
+shared_bridge_root = Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local"))) / "NOVA_AI" / "bridge"
+bridge_registry = BridgeRegistry(DATA_DIR, logging.getLogger("nova.bridge"), shared_root=shared_bridge_root)
 for _link in bridge_registry.list_links():
     if _link.get("native_manifest") and Path(_link.get("path", "")).is_dir():
         try:
